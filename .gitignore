@@ -1,0 +1,23 @@
+# Agent team state
+.agent-teams/
+
+# Gradle and Kotlin build output
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+
+# Local machine configuration
+local.properties
+.idea/
+*.iml
+
+# Signing material
+.signing/
+keystore.properties
+*.jks
+*.keystore
+
+# Design mockup and render scripts are kept local only
+docs/design/
