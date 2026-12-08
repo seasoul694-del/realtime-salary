@@ -11,8 +11,8 @@
     <path
         android:fillColor="#000000"
         android:pathData="M54,34a20,20 0 1,0 0,40a20,20 0 1,0 0,-40z" />
-    <!-- 蒂芙尼绿竖条 -->
+    <!-- 浅紫竖条，避免蒂芙尼绿出现在 4.6.3 三处之外 -->
     <path
-        android:fillColor="#0ABAB5"
+        android:fillColor="#C084FC"
         android:pathData="M50,42h8v24h-8z" />
 </vector>
