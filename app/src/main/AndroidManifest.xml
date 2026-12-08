@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+        5.2 与 2026-12-08 变更记录：只申请通知、前台服务与电池优化豁免四类权限，
+        不申请定位、相机、麦克风、通讯录、读取短信、精确闹钟、开机自启。
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <application
         android:name=".SalaryApplication"
         android:allowBackup="false"
@@ -19,6 +28,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            4.5 第 4 项与 debug 自检页的 CSV 导出使用 FileProvider 提供 content:// URI，
+            authority 取 ${applicationId}.fileprovider，与 CsvShare.authority 保持一致；
+            debug 构建的 applicationId 带 .debug 后缀，authority 随之改变，两版可共存。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

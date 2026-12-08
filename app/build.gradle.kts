@@ -20,6 +20,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 2026-12-08 变更记录：debug 构建加后缀，可与 release 共存，产品包名 com.realtimesalary 不变。
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

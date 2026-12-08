@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider 路径，供 4.5 第 4 项的 CSV 导出与 debug 自检页导出使用。
+    exports 对应 CsvShare.EXPORT_DIRECTORY，debug 对应 DebugMetricsFile.DIRECTORY_NAME。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="exports" path="exports/" />
+    <files-path name="debug" path="debug/" />
+</paths>

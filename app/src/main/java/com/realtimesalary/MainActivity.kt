@@ -1,42 +1,68 @@
 package com.realtimesalary
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.sp
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import com.realtimesalary.core.DebugMetrics
+import com.realtimesalary.data.SalaryRepository
+import com.realtimesalary.domain.SessionController
+import com.realtimesalary.ui.AppState
+import com.realtimesalary.ui.RealTimeSalaryApp
+import com.realtimesalary.ui.theme.RealTimeSalaryTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 唯一的 Activity。M0 阶段只显示纯黑背景与「实时工资」，不包含任何业务逻辑。
+ * 唯一的 Activity。
+ *
+ * 三处职责：
+ * - 建立界面状态持有者 [AppState]，底层计时引擎与仓储由 [SessionController.getInstance] 提供；
+ * - 把前台与后台的切换转成 [resumed] 流，界面据此把每秒刷新限定在 RESUMED（9.3）；
+ * - 首次 onResume 时记录冷启动耗时，供 debug 自检页展示（2026-12-08 变更记录）。
  */
 class MainActivity : ComponentActivity() {
+
+    private val resumedState = MutableStateFlow(false)
+
+    /** 是否处于 RESUMED，界面用它启停每秒刷新。 */
+    private val resumed: StateFlow<Boolean> = resumedState.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 状态栏与导航栏使用 4.6.2 的背景色 #000000，图标固定为浅色，不随系统深浅色变化。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
+        )
+        val controller = SessionController.getInstance(this)
+        val repository = SalaryRepository.getInstance(this)
         setContent {
-            EmptyShell()
+            RealTimeSalaryTheme {
+                val appState = remember {
+                    AppState(controller = controller, repository = repository, resumed = resumed)
+                }
+                DisposableEffect(appState) {
+                    onDispose { appState.close() }
+                }
+                RealTimeSalaryApp(appState)
+            }
         }
     }
-}
 
-@Composable
-private fun EmptyShell() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "实时工资",
-            color = Color(0xFFF4F0FA),
-            fontSize = 24.sp,
-        )
+    override fun onResume() {
+        super.onResume()
+        DebugMetrics.onFirstResume()
+        resumedState.value = true
+    }
+
+    override fun onPause() {
+        resumedState.value = false
+        super.onPause()
     }
 }
