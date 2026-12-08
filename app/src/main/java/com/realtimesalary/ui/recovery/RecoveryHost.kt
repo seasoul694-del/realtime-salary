@@ -166,7 +166,7 @@ private fun RecoveryDialog(
                 Text(
                     text = "处理失败：$error",
                     style = AppType.Caption,
-                    color = AppColors.Danger,
+                    color = AppColors.TextSecondary,
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))

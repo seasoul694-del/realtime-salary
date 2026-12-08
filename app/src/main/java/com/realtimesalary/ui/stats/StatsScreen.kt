@@ -231,7 +231,7 @@ private fun SummaryCard(stats: StatsAggregator.MonthStats, decimals: Int) {
                     "${StatsFormat.dateShort(highest.date)}  ${StatsFormat.money(highest.roundedAmount, decimals)}"
                 },
                 style = AppType.CaptionTnum,
-                color = if (highest == null) AppColors.TextSecondary else AppColors.Tiffany,
+                color = if (highest == null) AppColors.TextSecondary else AppColors.TextPrimary,
             )
         }
     }
