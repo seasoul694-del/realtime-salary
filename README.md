@@ -2,7 +2,7 @@
 
 安卓端实时工资应用。开始工作后主界面的金额每秒跳动，切到后台由前台服务在通知栏继续刷新；历史记录按月汇总，以日期倒序的横向条纹展示。
 
-当前处于开发阶段。M0 环境与骨架、M1 计费内核、M2 计时引擎、M3 界面、M4 后台与通知已完成，M1 已通过计划书第 3 章的独立验收；M5 统计与动画正在进行，M6 记录保护与 M7 打包按里程碑推进。
+当前处于开发阶段。M0 至 M5 已完成，M1 已通过计划书第 3 章的独立验收；M6 记录保护正在进行，M7 打包与真机验收随后。
 
 ## 功能
 
@@ -28,7 +28,7 @@ M3 界面预览与 M4 后台与通知预览都已在 Releases 提供。两个预
 3. 安装后打开，首次进入薪资设置页，填写金额、每日工时与假期天数并保存；回到首页点开始。
 4. M4 预览首次启动会弹电池优化对话框，建议允许；第一次点开始时允许通知权限。
 
-M7 完成后会在 Releases 提供签名正式版 `app-release.apk`。正式版要求 Android 8.0（API 26）及以上。
+M7 完成后会在 Releases 提供签名正式版 `app-release.apk`，包含统计页与记录保护。正式版要求 Android 8.0（API 26）及以上。
 
 ## 构建
 
@@ -72,13 +72,13 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。
 
 ## 冷启动与内存峰值
 
-没有 adb 环境时，使用 debug 构建的「自检」页采集：
+没有 adb 环境时，使用 debug 构建的「自检」页采集。2026-12-08 在 OPPO Find X9s Pro（ColorOS 17）上用 M4 预览实测：
 
-1. 安装 `app-debug.apk`，包名 `com.realtimesalary.debug`。
-2. 打开设置页的「自检」入口。
-3. 页面显示冷启动耗时与内存峰值，可导出 CSV。
+- 冷启动 332 毫秒（进程启动到首次 onResume）
+- 内存峰值 PSS 143,868 KB（历史最大；本次运行 119,716 KB）
+- 构建类型 debug，数值作为上界；release 数值未实测
 
-debug 数值作为上界，release 数值未实测。
+详细记录见 [M7 指标记录](docs/verification/m7-指标记录.md)。
 
 ## 开发状态
 
@@ -89,14 +89,15 @@ debug 数值作为上界，release 数值未实测。
 | M2 | 计时引擎 | 完成 |
 | M3 | 首页与设置页 | 完成 |
 | M4 | 后台与通知 | 完成 |
-| M5 | 统计与动画 | 进行中 |
-| M6 | 记录保护 | 待开始 |
+| M5 | 统计与动画 | 完成 |
+| M6 | 记录保护 | 进行中 |
 | M7 | 打包与真机验收 | 待开始 |
 
 ## 文档
 
 - [项目计划书](docs/项目计划书.md)
 - [M1 第 3 章验收报告](docs/verification/m1-第3章验收报告.md)
+- [M7 指标记录](docs/verification/m7-指标记录.md)
 - [ColorOS 留存引导](docs/adaptation/coloros-留存引导.md)
 - 设计样稿与渲染脚本未包含在仓库内。
 
@@ -112,6 +113,8 @@ debug 数值作为上界，release 数值未实测。
 - M3 预览：`m3-preview` Release 提供 debug APK `realtime-salary-m3-preview.apk`，13,774,622 字节。
 - M4：前台服务、通知、电池优化豁免、ColorOS 留存引导；211 例测试。
 - M4 预览：`m4-preview` Release 提供 debug APK `realtime-salary-m4-preview.apk`，13,797,298 字节，包名 `com.realtimesalary.debug`。
+- M5：统计聚合、统计页八项、条纹动画 500/25/EaseOutCubic/左锚点、37 例新增测试；debug APK 13,846,450 字节。
+- 2026-12-08 首份真机 debug 指标：冷启动 332 毫秒，内存峰值 143,868 KB；见 `docs/verification/m7-指标记录.md`。
 
 ## 许可
 
