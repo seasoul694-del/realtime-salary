@@ -72,8 +72,8 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。release 包�
 
 debug 构建的「自检」页在 OPPO Find X9s Pro（ColorOS 17）上实测：
 
-- 冷启动 332 毫秒（进程启动到首次 onResume）
-- 内存峰值 PSS 143,868 KB
+- 冷启动 333 毫秒（进程启动到首次 onResume）
+- 内存峰值 PSS 152,674 KB，约 149.1 MiB
 
 ## 开发状态
 
@@ -113,7 +113,7 @@ debug 构建的「自检」页在 OPPO Find X9s Pro（ColorOS 17）上实测：
 - M6：RecoveryPlanner、HeartbeatKeeper、RecoveryHost、RecordGuard；签入落盘审计、30 秒心跳、启动恢复与损坏回退；34 例新增测试，282 例测试 0 失败。
 - M6 独立验收通过：第 6 章代码与 JVM 场景 23 例独立用例，全量 305 例测试 0 失败。
 - M3/M5 审查通过：色板、字号、条纹、动画逐项通过；103 个 UI/聚合用例 0 失败。
-- M7：R8 与资源裁剪后的签名 release 1,502,696 字节，证书 CN=RealTimeSalary。
+- M7：R8 与资源裁剪后的签名 release 1,502,696 字节，证书 CN=RealTimeSalary；M7 debug 自检冷启动 333 毫秒，内存峰值 PSS 152,674 KB。
 
 ## 许可
 
