@@ -24,6 +24,18 @@ interface LedgerGateway {
 }
 
 /**
+ * 账本落盘审计钩子。
+ *
+ * 引擎的所有写操作都经 [SalaryRepository.saveLedger]，成功写入主账本后回调一次。
+ * M6 用它把“签入即落盘”的顺序写进 logcat：先出现本回调的日志，随后引擎才切换计时态并触发
+ * 前台服务启动日志，据此可证明 6.1 第 1 条“写入完成才切换到计时态”；
+ * 纯 JVM 测试可以注入记录器替代 `android.util.Log`。
+ */
+fun interface LedgerSaveAudit {
+    fun onSaved(ledger: Ledger)
+}
+
+/**
  * 账本仓库，对应计划书 7.2、7.3 与 9.3。
  *
  * 这一层只做三件事：把 [LedgerStore] 的结果缓存成 [StateFlow] 供界面订阅、
@@ -37,6 +49,10 @@ class SalaryRepository internal constructor(
     private val mutex = Mutex()
 
     private var loadedOnce: LedgerLoad? = null
+
+    /** 落盘审计钩子，默认关闭；M6 在 `MainActivity` 里注入 logcat 输出。 */
+    @Volatile
+    var saveAudit: LedgerSaveAudit? = null
 
     private val _ledger = MutableStateFlow<Ledger?>(null)
 
@@ -68,6 +84,7 @@ class SalaryRepository internal constructor(
         if (outcome.saved) {
             _ledger.value = ledger
             loadedOnce = loadedOnce?.copy(ledger = ledger)
+            saveAudit?.onSaved(ledger)
         }
         outcome
     }
@@ -89,6 +106,7 @@ class SalaryRepository internal constructor(
         if (outcome.saved) {
             _ledger.value = updated
             loadedOnce = loadedOnce?.copy(ledger = updated)
+            saveAudit?.onSaved(updated)
         }
         outcome
     }

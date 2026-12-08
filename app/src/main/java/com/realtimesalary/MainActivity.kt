@@ -13,6 +13,8 @@ import com.realtimesalary.data.SalaryRepository
 import com.realtimesalary.domain.SessionController
 import com.realtimesalary.ui.AppState
 import com.realtimesalary.ui.RealTimeSalaryApp
+import com.realtimesalary.ui.recovery.RecordGuardEffect
+import com.realtimesalary.ui.recovery.RecoveryHost
 import com.realtimesalary.ui.theme.RealTimeSalaryTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,10 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * 唯一的 Activity。
  *
- * 三处职责：
+ * 四处职责：
  * - 建立界面状态持有者 [AppState]，底层计时引擎与仓储由 [SessionController.getInstance] 提供；
  * - 把前台与后台的切换转成 [resumed] 流，界面据此把每秒刷新限定在 RESUMED（9.3）；
- * - 首次 onResume 时记录冷启动耗时，供 debug 自检页展示（2026-12-08 变更记录）。
+ * - 首次 onResume 时记录冷启动耗时，供 debug 自检页展示（2026-12-08 变更记录）；
+ * - M6 的启动恢复入口：装配记录保护（落盘审计与 30 秒心跳）并挂载恢复对话框。
  */
 class MainActivity : ComponentActivity() {
 
@@ -51,6 +54,9 @@ class MainActivity : ComponentActivity() {
                     onDispose { appState.close() }
                 }
                 RealTimeSalaryApp(appState)
+                // M6 启动恢复入口（第 1、3、4 条）：先装配记录保护，再处理未结束会话与账本回退。
+                RecordGuardEffect(repository = repository)
+                RecoveryHost(controller = controller, repository = repository)
             }
         }
     }
