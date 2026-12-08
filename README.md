@@ -2,7 +2,7 @@
 
 安卓端实时工资应用。开始工作后主界面的金额每秒跳动，切到后台由前台服务在通知栏继续刷新；历史记录按月汇总，以日期倒序的横向条纹展示。
 
-当前处于开发阶段。M0 至 M6 已完成；M1 与 M6 通过独立验收，M3/M5 通过界面与统计审查；M7 打包与真机验收正在进行。
+当前 M0 至 M6 已完成；M1 与 M6 通过独立验收，M3/M5 通过界面与统计审查。M7 打包完成，正式版 v0.1.0 已发布，真机验收按清单执行中。
 
 ## 功能
 
@@ -18,17 +18,17 @@
 
 ## 安装
 
-M3 界面预览与 M4 后台与通知预览都已在 Releases 提供。两个预览都是 debug 构建，包名 `com.realtimesalary.debug`，可以互相覆盖；正式版 `com.realtimesalary` 在 M7 提供，与预览版共存。
+正式版 v0.1.0 已在 [Releases](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.1.0) 提供：
 
-- [M4 后台与通知预览](https://github.com/seasoul694-del/realtime-salary/releases/tag/m4-preview)：包含前台服务通知、通知栏暂停继续结束、电池优化豁免。建议装这个，文件名 `realtime-salary-m4-preview.apk`。
-- [M3 界面预览](https://github.com/seasoul694-del/realtime-salary/releases/tag/m3-preview)：只有界面，不含后台通知。
+- 正式包 `realtime-salary-0.1.0-release.apk`，包名 `com.realtimesalary`，1,502,696 字节，Android 8.0（API 26）及以上。
+- debug 包 `realtime-salary-0.1.0-debug.apk`，包名 `com.realtimesalary.debug`，用于自检采集冷启动与内存峰值，可与正式包共存。
 
-1. 在手机上打开对应的 Release 页面，下载 APK。
+1. 在手机上打开 Release 页面，下载正式包。
 2. 允许浏览器或文件管理器安装未知来源应用。
 3. 安装后打开，首次进入薪资设置页，填写金额、每日工时与假期天数并保存；回到首页点开始。
-4. M4 预览首次启动会弹电池优化对话框，建议允许；第一次点开始时允许通知权限。
+4. 首次启动会弹电池优化对话框，建议允许；第一次点开始时允许通知权限。
 
-M7 完成后会在 Releases 提供签名正式版 `app-release.apk`，包含统计页、记录保护与最终指标。正式版要求 Android 8.0（API 26）及以上。
+正式包签名证书 SHA-256：`d7feb23ec88d8aeddc9efa8a334a803bfab6b3b873315269e42cc2141bf44339`。真机验收步骤见 [真机验收清单](docs/verification/真机验收清单.md)。
 
 ## 构建
 
@@ -45,7 +45,7 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 gradle :app:assembleDebug
 ```
 
-debug 构建的包名带 `.debug` 后缀，可与 release 共存。
+debug 构建的包名带 `.debug` 后缀，可与 release 共存。release 包需要本机的 `.signing/` 与 `keystore.properties`，这两个文件不在仓库内。
 
 ## 技术栈
 
@@ -72,13 +72,13 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。
 
 ## 冷启动与内存峰值
 
-没有 adb 环境时，使用 debug 构建的「自检」页采集。2026-12-08 在 OPPO Find X9s Pro（ColorOS 17）上用 M4 预览实测：
+没有 adb 环境时，使用 debug 构建的「自检」页采集。2026-12-08 在 OPPO Find X9s Pro（ColorOS 17）上用 M4 预览 debug 包实测：
 
 - 冷启动 332 毫秒（进程启动到首次 onResume）
 - 内存峰值 PSS 143,868 KB（历史最大；本次运行 119,716 KB）
 - 构建类型 debug，数值作为上界；release 数值未实测
 
-详细记录见 [M7 指标记录](docs/verification/m7-指标记录.md)。
+M7 的 debug 包需要重新采集一次，步骤见清单 J 节；回传 CSV 后更新上界。详细记录见 [M7 指标记录](docs/verification/m7-指标记录.md)。
 
 ## 开发状态
 
@@ -91,7 +91,7 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。
 | M4 | 后台与通知 | 完成 |
 | M5 | 统计与动画 | 完成，界面审查通过 |
 | M6 | 记录保护 | 完成，独立验收通过 |
-| M7 | 打包与真机验收 | 进行中 |
+| M7 | 打包与真机验收 | 打包完成，真机验收进行中 |
 
 ## 文档
 
@@ -100,6 +100,7 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。
 - [M6 第 6 章验收报告](docs/verification/m6-第6章验收报告.md)
 - [M3/M5 第 4/8 章验收报告](docs/verification/m3m5-第4章第8章验收报告.md)
 - [M7 指标记录](docs/verification/m7-指标记录.md)
+- [真机验收清单](docs/verification/真机验收清单.md)
 - [ColorOS 留存引导](docs/adaptation/coloros-留存引导.md)
 - 设计样稿与渲染脚本未包含在仓库内。
 
@@ -111,15 +112,16 @@ debug 构建的包名带 `.debug` 后缀，可与 release 共存。
 - M1：计费内核、数据模型、37 例单元测试。
 - M1 独立验收通过：第 3 章逐条复算，39 例独立用例，全量 76 例测试 0 失败；报告见 `docs/verification/m1-第3章验收报告.md`。
 - M2：计时引擎、双时钟与漂移判定、DataStore 账本与备份回退、57 例新增单元测试。
-- M3：4.6.2 色板与 4.6.4 排版、首页十项、薪资设置页六项、设置页五项、debug 自检页、67 例新增测试；release 未签名包 9,702,635 字节。
+- M3：4.6.2 色板与 4.6.4 排版、首页十项、薪资设置页六项、设置页五项、debug 自检页、67 例新增测试。
 - M3 预览：`m3-preview` Release 提供 debug APK `realtime-salary-m3-preview.apk`，13,774,622 字节。
 - M4：前台服务、通知、电池优化豁免、ColorOS 留存引导；211 例测试。
-- M4 预览：`m4-preview` Release 提供 debug APK `realtime-salary-m4-preview.apk`，13,797,298 字节，包名 `com.realtimesalary.debug`。
-- M5：统计聚合、统计页八项、条纹动画 500/25/EaseOutCubic/左锚点、37 例新增测试；debug APK 13,846,450 字节。
-- 2026-12-08 首份真机 debug 指标：冷启动 332 毫秒，内存峰值 143,868 KB；见 `docs/verification/m7-指标记录.md`。
-- M6：RecoveryPlanner、HeartbeatKeeper、RecoveryHost、RecordGuard；签入落盘审计、30 秒心跳、启动恢复与损坏回退；34 例新增测试，282 例测试 0 失败；release 未签名包 9,774,571 字节。
-- M6 独立验收通过：第 6 章代码与 JVM 场景 23 例独立用例，全量 305 例测试 0 失败；6.3 的七个设备运行时场景留 M7 真机补判，报告见 `docs/verification/m6-第6章验收报告.md`。
-- M3/M5 审查通过：色板、字号、条纹、动画逐项通过；F-1 最高单日配色已修正为文字色，蒂芙尼绿只保留三处；103 个 UI/聚合用例 0 失败；报告见 `docs/verification/m3m5-第4章第8章验收报告.md`。
+- M4 预览：`m4-preview` Release 提供 debug APK `realtime-salary-m4-preview.apk`，13,797,298 字节。
+- M5：统计聚合、统计页八项、条纹动画 500/25/EaseOutCubic/左锚点、37 例新增测试。
+- 2026-12-08 首份真机 debug 指标：冷启动 332 毫秒，内存峰值 143,868 KB。
+- M6：RecoveryPlanner、HeartbeatKeeper、RecoveryHost、RecordGuard；签入落盘审计、30 秒心跳、启动恢复与损坏回退；34 例新增测试，282 例测试 0 失败。
+- M6 独立验收通过：第 6 章代码与 JVM 场景 23 例独立用例，全量 305 例测试 0 失败；6.3 的七个设备运行时场景留 M7 真机补判。
+- M3/M5 审查通过：色板、字号、条纹、动画逐项通过；F-1 最高单日配色已修正为文字色，蒂芙尼绿只保留三处；103 个 UI/聚合用例 0 失败。
+- M7：R8 与资源裁剪后的签名 release 1,502,696 字节，证书 CN=RealTimeSalary；67 项真机验收清单与指标记录 v2.0；正式包尚未在真机启动，8 小时留存与冷启动/内存重采待主人执行。
 
 ## 许可
 
