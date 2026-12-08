@@ -30,6 +30,22 @@
         </activity>
 
         <!--
+            5.2 前台服务声明原文：exported=false，类型 specialUse，property 子类型 salary_ticker。
+            stopWithTask 显式为 false，对应 5.4 的“应用从最近任务被划掉，服务保持运行”。
+            不声明 RECEIVE_BOOT_COMPLETED，设备重启后不自动启动。
+        -->
+        <service
+            android:name=".service.EarningsService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="salary_ticker" />
+        </service>
+
+        <!--
             4.5 第 4 项与 debug 自检页的 CSV 导出使用 FileProvider 提供 content:// URI，
             authority 取 ${applicationId}.fileprovider，与 CsvShare.authority 保持一致；
             debug 构建的 applicationId 带 .debug 后缀，authority 随之改变，两版可共存。

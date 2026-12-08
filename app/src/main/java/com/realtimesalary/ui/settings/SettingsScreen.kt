@@ -1,7 +1,5 @@
 package com.realtimesalary.ui.settings
 
-import android.content.Intent
-import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
@@ -23,10 +22,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import com.realtimesalary.R
+import com.realtimesalary.service.BackgroundRetention
 import com.realtimesalary.ui.AppAccess
 import com.realtimesalary.ui.AppState
 import com.realtimesalary.ui.components.ConfirmDialog
@@ -58,9 +61,12 @@ fun SettingsScreen(
     var hint by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     val debuggable = remember(context) { AppAccess.isDebuggable(context) }
-    val notificationsEnabled = remember(settings.backgroundNotification) {
+    // 从系统设置页返回时 resumed 会变化，借此重新读取通知权限与电池优化状态。
+    val resumed by app.resumed.collectAsState()
+    val notificationsEnabled = remember(resumed, settings.backgroundNotification) {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
+    val batteryExempt = remember(resumed) { BackgroundRetention.isBatteryExempt(context) }
 
     LaunchedEffect(hint) {
         if (hint != null) {
@@ -133,9 +139,10 @@ fun SettingsScreen(
         // 4.5 第 3 项：后台通知开关，附通知权限状态提示。
         SettingRow(
             title = "后台通知",
-            description = notificationDescription(
-                enabled = notificationsEnabled,
+            description = backgroundDescription(
+                notificationsEnabled = notificationsEnabled,
                 switchOn = settings.backgroundNotification,
+                batteryExempt = batteryExempt,
             ),
             trailing = {
                 Switch(
@@ -150,23 +157,37 @@ fun SettingsScreen(
                 )
             },
         )
-        if (!notificationsEnabled) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
+        // 5.6 的前两项：通知权限与电池优化，都提供系统设置入口（M4 任务书第 6 条）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!notificationsEnabled) {
                 TextAction(
                     text = "去系统设置开启通知",
                     onClick = {
-                        try {
-                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(intent)
-                        } catch (error: android.content.ActivityNotFoundException) {
-                            hint = "无法打开系统通知设置：${error.message}"
+                        if (!BackgroundRetention.openNotificationSettings(context)) {
+                            hint = "无法打开系统通知设置"
+                        }
+                    },
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            if (batteryExempt) {
+                Text(
+                    text = stringResource(R.string.notif_battery_exempt),
+                    style = AppType.Caption,
+                    color = AppColors.TextSecondary,
+                )
+            } else {
+                TextAction(
+                    text = stringResource(R.string.notif_battery_action),
+                    onClick = {
+                        if (!BackgroundRetention.openBatteryOptimizationRequest(context)) {
+                            hint = "无法打开电池优化设置"
                         }
                     },
                 )
@@ -251,10 +272,26 @@ private fun optionLabel(option: Int): String = if (option == 0) "自动" else "$
 private fun saveMessage(saved: Boolean, message: String?): String =
     if (saved) "已保存" else "保存失败：${message ?: "未知原因"}"
 
-private fun notificationDescription(enabled: Boolean, switchOn: Boolean): String = when {
-    !enabled -> "通知权限未开启，切换到后台后不会显示金额通知"
-    switchOn -> "通知权限已开启，计时中在后台持续显示金额"
-    else -> "通知权限已开启，当前关闭后台通知"
+/**
+ * 4.5 第 3 项与 5.6 前两项的状态说明：通知权限、后台通知开关、电池优化豁免三个状态。
+ * 电池优化状态只在 M4 拥有的这一行内展示，不新增其他设置项。
+ */
+private fun backgroundDescription(
+    notificationsEnabled: Boolean,
+    switchOn: Boolean,
+    batteryExempt: Boolean,
+): String {
+    val notificationPart = when {
+        !notificationsEnabled -> "通知权限未开启，切换到后台后不会显示金额通知"
+        switchOn -> "通知权限已开启，计时中在后台持续显示金额"
+        else -> "通知权限已开启，当前关闭后台通知"
+    }
+    val batteryPart = if (batteryExempt) {
+        "电池优化已豁免"
+    } else {
+        "电池优化未豁免，后台可能被系统限制"
+    }
+    return "$notificationPart；$batteryPart"
 }
 
 @Composable

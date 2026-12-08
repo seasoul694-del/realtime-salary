@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">实时工资</string>
+
+    <!-- 5.2 与 5.3：前台服务通知渠道与通知文案 -->
+    <string name="notif_channel_name">计时通知</string>
+    <string name="notif_channel_description">计时期间在通知栏持续显示今日已赚金额，亮屏每秒刷新，熄屏每 10 秒刷新</string>
+    <string name="notif_title_running">今日已赚 %1$s</string>
+    <string name="notif_title_paused">已暂停</string>
+    <string name="notif_body_running">本次 %1$s，时薪 %2$s，倍率 %3$s</string>
+    <string name="notif_action_pause">暂停</string>
+    <string name="notif_action_resume">继续</string>
+    <string name="notif_action_stop">结束</string>
+
+    <!-- 5.6 与 2026-12-08 变更记录：电池优化豁免的一次性说明 -->
+    <string name="notif_battery_title">允许后台持续计时</string>
+    <string name="notif_battery_message">前台服务负责在通知栏持续显示今日金额。系统默认会限制后台应用，允许本应用忽略电池优化后，切到后台或锁屏时计时与通知不会被系统提前终止。也可以稍后在设置页的「后台通知」行重新进入系统设置。</string>
+    <string name="notif_battery_confirm">去设置</string>
+    <string name="notif_battery_dismiss">以后再说</string>
+    <string name="notif_battery_exempt">电池优化已豁免</string>
+    <string name="notif_battery_action">去设置电池优化</string>
 </resources>
