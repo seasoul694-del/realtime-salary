@@ -5,6 +5,7 @@ composeBom = "2026.12.00"
 coreKtx = "1.19.1"
 activityCompose = "1.13.0"
 serializationJson = "1.13.0"
+datastore = "1.3.0"
 junit = "4.13.2"
 
 [libraries]
@@ -14,6 +15,7 @@ androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", versi
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
+androidx-datastore = { group = "androidx.datastore", name = "datastore", version.ref = "datastore" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]
