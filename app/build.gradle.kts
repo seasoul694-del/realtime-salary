@@ -17,6 +17,14 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.realtimesalary"
+    // 2026-12-11 并发构建支持：多个成员同时跑 gradle 时会争用同一个 app/build，
+    // 表现为 NoSuchFileException、EOFException、R.jar 删不掉等互斥失败。
+    // 用 -PbuildDirSuffix=<名字> 可把本模块构建目录改到 app/build-<名字>，各自独立。
+    // 不传该参数时仍用默认的 app/build，既有命令与产物路径完全不变。
+    val buildDirSuffix = (project.findProperty("buildDirSuffix") as String?)?.trim().orEmpty()
+    if (buildDirSuffix.isNotEmpty()) {
+        layout.buildDirectory.set(layout.projectDirectory.dir("build-$buildDirSuffix"))
+    }
     // Compose BOM 2026.12.00（Compose 1.13.1）的 AAR 元数据要求 compileSdk 至少为 37.1，
     // 因此 compileSdk 主版本仍为 37，次版本取 1，与计划书 compileSdk 37 的约定不冲突。
     compileSdk = 37
@@ -26,8 +34,8 @@ android {
         applicationId = "com.realtimesalary"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {

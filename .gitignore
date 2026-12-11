@@ -6,6 +6,7 @@
 .kotlin/
 build/
 app/build/
+app/build-*/
 captures/
 
 # Local machine configuration
@@ -19,5 +20,8 @@ keystore.properties
 *.jks
 *.keystore
 
-# Design mockup and render scripts are kept local only
-docs/design/
+# Design mockup images are kept local only; design docs and render scripts are tracked
+docs/design/*.png
+docs/design/*.jpg
+docs/design/*.jpeg
+docs/design/*.webp

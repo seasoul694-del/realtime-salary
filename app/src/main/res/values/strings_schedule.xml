@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      排期模式新增文案，集中在同一文件，依据设计文档 11.3。
+
+      两条约束：
+      1. 不改 res/values/strings.xml 的既有键，那些键已被通知与首页的单元测试、验收报告引用。
+      2. 只放排期侧新增的文案。排期保存校验的六条提示语由 domain/ScheduleCalculator.validate
+         统一给出（排期计划书 8.2 的原文措辞，已有单测覆盖），本文件不重复一份，避免两处措辞分叉。
+    -->
+
+    <!-- 页头，对应排期计划书 6.4 新增的 4.3.1 -->
+    <string name="schedule_title">排期设置</string>
+
+    <!-- 第 1 项：段数选择 -->
+    <string name="schedule_count_label">工作段数</string>
+    <string name="schedule_count_hint">可选 1 至 6 段，每段一条独立的上下班时间</string>
+    <string name="schedule_count_option">%1$d 段</string>
+    <string name="schedule_order_hint">当前各段的上班时间不是从早到晚排列，段号与时间先后不一致。这不影响保存，重叠校验按时间先后判定。</string>
+
+    <!-- 第 2、3 项：每段上下班时间，5 分钟粒度，允许跨午夜 -->
+    <string name="schedule_segment_title">第 %1$d 段</string>
+    <string name="schedule_start_label">上班时间</string>
+    <string name="schedule_end_label">下班时间</string>
+    <string name="schedule_time_step_hint">5 分钟粒度，点减号或加号调整</string>
+    <string name="schedule_next_day_time">次日 %1$s</string>
+    <string name="schedule_cross_midnight_hint">早于上班时间，表示跨到次日零点之后</string>
+
+    <!-- 第 4 项：每段倍率 -->
+    <string name="schedule_multiplier_label">倍率</string>
+
+    <!-- 第 5 项：折算预览卡，数值口径见设计文档 7.3 -->
+    <string name="schedule_preview_title">折算预览</string>
+    <string name="schedule_preview_window">窗口总时长</string>
+    <string name="schedule_preview_hourly">排期时薪</string>
+    <string name="schedule_preview_per_second">每秒跳动</string>
+    <string name="schedule_preview_decimals">小数位</string>
+    <string name="schedule_preview_decimals_adaptive">%1$d 位（自适应）</string>
+    <string name="schedule_preview_decimals_fixed">%1$d 位（固定）</string>
+    <string name="schedule_preview_full_day">当日窗口全额</string>
+    <string name="schedule_preview_with_multiplier">含倍率满额（仅作参考）</string>
+    <string name="schedule_preview_unavailable">薪资设置尚未通过校验，暂时算不出排期时薪。请先到薪资设置页填写有效金额与每日工时。</string>
+    <string name="schedule_preview_placeholder">—</string>
+
+    <!-- 第 6 项：保存，先结算到修改时刻再写回配置 -->
+    <string name="schedule_save">保存</string>
+    <string name="schedule_save_failed">保存失败：%1$s</string>
+    <string name="schedule_cannot_save">无法保存：%1$s</string>
+    <string name="schedule_unknown_reason">未知原因</string>
+
+    <!-- 页底的今日作废入口，二次确认文案必须写明当日已记录的金额将被删除 -->
+    <string name="schedule_void_entry">今日作废</string>
+    <string name="schedule_void_caption">删除当日已记录的金额，次日零点恢复正常计算，不做撤销</string>
+    <string name="schedule_void_dialog_title">确认今日作废</string>
+    <string name="schedule_void_dialog_message">当日已记录的金额将被删除，今日排期金额归零。只作用于当日，不影响其他日期，也不影响实时模式的记录；次日零点恢复正常计算。</string>
+    <string name="schedule_void_confirm">确认作废</string>
+    <string name="schedule_void_succeeded">今日已作废</string>
+    <string name="schedule_void_failed">作废失败：%1$s</string>
+
+    <!-- 底栏「首页」的逆转符号说明，对应排期计划书 6.1 表第 2 行与设计文档 5.1 -->
+    <string name="schedule_home_toggle_description">首页下辖两页，点按在实时页与排期页之间切换</string>
+
+    <!-- 切换锁定提示。文案不得给出「结束今日」出口，依据设计文档 5.5 第 3 条 -->
+    <string name="schedule_lock_realtime_title">实时会话正在计数</string>
+    <string name="schedule_lock_realtime_message">实时页有进行中的会话，暂不能切换到排期页。请先在实时页结束该会话，结束后即可切换。</string>
+    <string name="schedule_lock_window_title">排期正在计数</string>
+    <string name="schedule_lock_window_message">当前处于第 %1$d 段（%2$s）的上班时间内，暂不能切换到实时页。离开该时间段后即可切换。</string>
+    <string name="schedule_lock_window_message_cross">当前处于第 %1$d 段（%2$s，次日 %3$s）的上班时间内，暂不能切换到实时页。离开该时间段后即可切换。</string>
+    <string name="schedule_lock_acknowledge">知道了</string>
+
+    <!-- 切换页失败，写盘失败时不切页并给出原因 -->
+    <string name="schedule_switch_failed">切换失败：%1$s</string>
+
+    <!--
+      排期模式的通知正文，对应设计文档 12.2 与排期计划书 7 节表第 4、5 行。
+
+      四态各一条，判定来源是 domain/ScheduleCalculator.position，通知不自己再判一次窗口。
+      四个模板的第二段统一是「今日已计 HH:MM:SS」，该值取当日全部窗口的已过时长之和，
+      13:45 为 13500 秒、输出 03:45:00，依据设计文档 12.2 第 953 行与第 14 节第 32 行。
+
+      标题复用既有 R.string.notif_title_running（今日已赚 %1$s），文案与实时模式完全相同，
+      因此本文件不另建一个同义键。
+
+      正文不出现折合金额，因此「今日已计」不与标题金额做除法校验，依据设计文档 12.2 第 955 行。
+      起止分隔符取 U+2013，与设计文档 12.2 表第 2 行的样例「13:00–18:00」逐字一致。
+    -->
+
+    <!-- 段内：第 N 段 起止，今日已计 HH:MM:SS，排期时薪 ¥金额 -->
+    <string name="schedule_notif_body_in_window">第 %1$d 段 %2$s，今日已计 %3$s，排期时薪 %4$s</string>
+
+    <!-- 未上班。第 2 个参数只有上班时刻，不带起止 -->
+    <string name="schedule_notif_body_not_started">未上班，第 %1$d 段 %2$s 开始，今日已计 %3$s，排期时薪 %4$s</string>
+
+    <!-- 休息中。第 2 个参数只有下一段的上班时刻 -->
+    <string name="schedule_notif_body_on_break">休息中，第 %1$d 段 %2$s 开始，今日已计 %3$s，排期时薪 %4$s</string>
+
+    <!-- 已下班。没有段号与起止，因此只有两个占位。
+         措辞与首页状态行统一取「今日已结束」，依据设计文档 16.1 第 6 项与 D-7 已由主人确认的裁定。
+         通知栏无任何动作按钮，因此「结束」二字不会被读成可点击的截止出口。 -->
+    <string name="schedule_notif_body_finished">今日已结束，今日已计 %1$s，排期时薪 %2$s</string>
+</resources>

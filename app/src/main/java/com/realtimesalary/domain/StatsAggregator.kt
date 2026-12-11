@@ -88,6 +88,30 @@ object StatsAggregator {
     )
 
     /**
+     * 聚合指定月份，并把排期模式的日记录一并计入，对应设计文档 8.1 的合并口径。
+     *
+     * 合并是加法：`ledger.sessions` 与 `ledger.scheduleDays` 展开出的虚拟会话同日金额直接相加。
+     * 两种模式同一天都有记录时，总额为两者之和，依据排期计划书 8.3 表第 5 行与裁决 E-6
+     * 「两个页面的数据为同一个人服务，只是计算方式不同，因此一起计算，不分账本」。
+     *
+     * 被今日作废的日期与没有分段的日期不参与合并，因为它们展开不出虚拟会话，
+     * 见 [ScheduleMaterializer.virtualSessions]。
+     *
+     * [aggregate] 的既有重载与全部口径一字不动，本函数只是在它之上多加一路输入。
+     */
+    fun aggregateWithSchedule(
+        ledger: Ledger,
+        year: Int,
+        month: Int,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): MonthStats = aggregate(
+        ledger = ledger.copy(sessions = ledger.sessions + ScheduleMaterializer.virtualSessions(ledger)),
+        year = year,
+        month = month,
+        zoneId = zoneId,
+    )
+
+    /**
      * 聚合指定月份。
      *
      * @param ledger 7.1 的账本，未结束的会话也参与统计，它贡献已经落盘的分段时长。

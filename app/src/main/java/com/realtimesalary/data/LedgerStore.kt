@@ -109,7 +109,17 @@ data class SaveOutcome(
  */
 object LedgerCodec {
 
-    /** 账本结构版本，7.1 的 [Ledger.version]。 */
+    /**
+     * 账本结构版本，7.1 的 [Ledger.version]。
+     *
+     * 2026-12-11 新增排期模式时本常量保持 1，理由有三条：
+     * 1. 三个新字段 `homeMode`、`schedule`、`scheduleDays` 全部带默认值，`ignoreUnknownKeys` 已开启，
+     *    旧账本不加新键也能直接解析，解析结果与 v0.1.0 行为完全一致，不需要版本分支。
+     * 2. 新字段不改变任何既有字段的含义，`salarySettings` 与 `sessions` 的语义一字未动。
+     * 3. 排期计划书第 9 节 E-6 已裁决：两个页面归总在同一份账本里计算，不新增独立排期账本。
+     * 若把版本提到 2，[decode] 的版本校验会拒绝 1 版账本，反而需要额外写迁移分支，
+     * 与 E-6「version 保持 1」的裁决冲突。详见设计文档 10.2。
+     */
     const val CURRENT_VERSION: Int = 1
 
     /** 7.2 节：主账本文件名。 */
@@ -200,8 +210,20 @@ object LedgerCodec {
      * 结构修复。返回值里的 [DecodedLedger.ledger] 保证满足这些条件：
      * 会话标识非空且唯一、开始时间可用、结束时间不早于开始时间、dayKey 可解析、
      * 分段时薪与倍率为正的有限数、分段时长非负、activeSessionId 指向一个未结束的会话。
+     *
+     * 排期模式新增的两处数据同样就地修复，规则见 [repairSchedule] 与 [repairScheduleDays]：
+     * 段数不超过 [ScheduleRules.MAX_WINDOWS]、每段起止分钟数与时长在合法区间、段间不重叠、
+     * 倍率取四个合法值之一、`enabledFromDayKey` 可解析、`scheduleDays` 的 `dayKey` 合法且唯一。
+     *
+     * @param zoneId 重算日期键与校验 `enabledFromDayKey` 时使用的时区。
+     * @param today 校验 `enabledFromDayKey` 用的「当日」，默认取 [zoneId] 下的今天；
+     *   单测传入固定日期，保证「改为当日」这一条可断言。
      */
-    fun repair(ledger: Ledger, zoneId: ZoneId = ZoneId.systemDefault()): DecodedLedger {
+    fun repair(
+        ledger: Ledger,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate = LocalDate.now(zoneId),
+    ): DecodedLedger {
         val warnings = mutableListOf<String>()
         val sessions = mutableListOf<WorkSession>()
         val seenIds = HashSet<String>()
@@ -279,12 +301,17 @@ object LedgerCodec {
             ledger.lastHeartbeatWallMs
         }
 
+        val schedule = repairSchedule(ledger.schedule, today, warnings)
+        val scheduleDays = repairScheduleDays(ledger.scheduleDays, warnings)
+
         return DecodedLedger(
             ledger = ledger.copy(
                 version = CURRENT_VERSION,
                 sessions = sessions,
                 activeSessionId = activeSessionId,
                 lastHeartbeatWallMs = heartbeat,
+                schedule = schedule,
+                scheduleDays = scheduleDays,
             ),
             warnings = warnings,
         )
@@ -360,6 +387,143 @@ object LedgerCodec {
         } catch (e: java.time.format.DateTimeParseException) {
             false
         }
+    }
+
+    /**
+     * 排期配置的语义修复，对应排期计划书 8.1 的七行表与设计文档 10.3、10.4。
+     *
+     * 逐条处理，每条修复都写一条 [warnings]，顺序与账本里的段顺序一致，便于对账。
+     * 1. 段数超过 [ScheduleRules.MAX_WINDOWS] 时保留前 [ScheduleRules.MAX_WINDOWS] 段。
+     * 2. `startMinute` 不在 0 至 1439 时丢弃该段。
+     * 3. `endMinute` 不在 0 至 1440 时丢弃该段。排期计划书 8.1 未写该范围，
+     *    设计文档 10.4 推定允许 1440 表示当日 24:00，故上界取 1440。
+     * 4. 段时长不在 [ScheduleRules.MIN_WINDOW_MINUTES] 至 [ScheduleRules.MAX_WINDOW_MINUTES] 时丢弃该段。
+     *    排期计划书 8.1 写的是「时长为 0 或超过 1440」，任务书 T2 写「5 至 1440」，本实现取后者，
+     *    理由是修复结果必须能通过 8.2 的保存校验（每段至少 5 分钟），否则修复完仍留着一个
+     *    保存校验不通过的段；两种取值只在 1 至 4 分钟的段上产生差别，该差异已记入 T2 的任务报告。
+     * 5. 两段时间重叠时保留开始早的段，丢弃另外的段。判定用半开区间 `[上班, 下班)`，端点相接不算重叠。
+     *    跨午夜段在同一条时间轴上记为 `[startMinute, startMinute + 段时长)`，可以越过 1440；
+     *    这样它只会与「同一天里开始得更晚」的段比较，不会与次日 00:00 起算的段比较，
+     *    因为那段属于次日的配置日，其重叠由 4.4 的跨日拆分负责，不在本条修复的范围内。
+     * 6. `multiplier` 不是 1.0、1.5、2.0、3.0 时按 1.0 处理，段本身保留。
+     * 7. `enabledFromDayKey` 非空且不可解析时改为 [today]。
+     *    空串是 [WorkSchedule] 的默认值，表示用户尚未设置启用日，属于合法值，不改写也不警告。
+     */
+    private fun repairSchedule(
+        schedule: WorkSchedule,
+        today: LocalDate,
+        warnings: MutableList<String>,
+    ): WorkSchedule {
+        val candidates = if (schedule.windows.size > ScheduleRules.MAX_WINDOWS) {
+            warnings += "排期配置共 ${schedule.windows.size} 段，超过上限 ${ScheduleRules.MAX_WINDOWS} 段，" +
+                "已保留前 ${ScheduleRules.MAX_WINDOWS} 段"
+            schedule.windows.take(ScheduleRules.MAX_WINDOWS)
+        } else {
+            schedule.windows
+        }
+
+        // 第一遍：逐段校验起止分钟数、时长与倍率，得到结构合法的候选段。
+        val structurallyValid = mutableListOf<Pair<Int, ScheduleWindow>>()
+        for ((index, window) in candidates.withIndex()) {
+            val position = "排期配置第 ${index + 1} 段"
+            if (window.startMinute !in 0..ScheduleRules.LAST_START_MINUTE) {
+                warnings += "$position 的上班时间 ${window.startMinute} 分钟不在 0 至 " +
+                    "${ScheduleRules.LAST_START_MINUTE} 之内，已丢弃该段"
+                continue
+            }
+            if (window.endMinute !in 0..ScheduleRules.MINUTES_PER_DAY) {
+                warnings += "$position 的下班时间 ${window.endMinute} 分钟不在 0 至 " +
+                    "${ScheduleRules.MINUTES_PER_DAY} 之内，已丢弃该段"
+                continue
+            }
+            val duration = window.durationMinutes
+            if (duration < ScheduleRules.MIN_WINDOW_MINUTES ||
+                duration > ScheduleRules.MAX_WINDOW_MINUTES
+            ) {
+                warnings += "$position 的时长 $duration 分钟不在 " +
+                    "${ScheduleRules.MIN_WINDOW_MINUTES} 至 ${ScheduleRules.MAX_WINDOW_MINUTES} 分钟之内，" +
+                    "已丢弃该段"
+                continue
+            }
+            val multiplier = if (ScheduleRules.isAllowedMultiplier(window.multiplier)) {
+                window.multiplier
+            } else {
+                warnings += "$position 的倍率 ${window.multiplier} 不是 1.0、1.5、2.0、3.0，已按 1.0 处理"
+                1.0
+            }
+            structurallyValid += index to ScheduleWindow(
+                startMinute = window.startMinute,
+                endMinute = window.endMinute,
+                multiplier = multiplier,
+            )
+        }
+
+        // 第二遍：按上班时刻从早到晚判定重叠，保留开始早的段。
+        val keptIndices = LinkedHashSet<Int>()
+        val keptRanges = mutableListOf<Triple<Int, Int, Int>>() // 原始序号、开始、结束（半开区间）
+        for ((index, window) in structurallyValid.sortedBy { it.second.startMinute }) {
+            val start = window.startMinute
+            val end = window.endMinuteFromDayStart
+            val blocker = keptRanges.firstOrNull { (_, keptStart, keptEnd) ->
+                start < keptEnd && keptStart < end
+            }
+            if (blocker != null) {
+                warnings += "排期配置第 ${index + 1} 段与第 ${blocker.first + 1} 段时间重叠，" +
+                    "已丢弃第 ${index + 1} 段"
+                continue
+            }
+            keptIndices += index
+            keptRanges += Triple(index, start, end)
+        }
+
+        // 重叠判定会打乱顺序，这里按账本里的原始顺序输出，保证界面上的段号稳定。
+        val repairedWindows = structurallyValid
+            .filter { it.first in keptIndices }
+            .sortedBy { it.first }
+            .map { it.second }
+
+        val enabledFromDayKey = if (schedule.enabledFromDayKey.isBlank() ||
+            isValidDayKey(schedule.enabledFromDayKey)
+        ) {
+            schedule.enabledFromDayKey
+        } else {
+            val replacement = today.toString()
+            warnings += "排期启用日 ${schedule.enabledFromDayKey} 非法，已改为当日 $replacement"
+            replacement
+        }
+
+        return WorkSchedule(
+            windows = repairedWindows,
+            enabled = schedule.enabled,
+            enabledFromDayKey = enabledFromDayKey,
+        )
+    }
+
+    /**
+     * 排期日记录的语义修复，对应排期计划书 8.1 末行与设计文档 10.3 末行。
+     *
+     * `dayKey` 非法时丢弃该条记录；`dayKey` 重复时保留第一条，丢弃其余。
+     * `wires` 内的分段不在这里改写：它的字段口径与 [Segment] 完全一致，由写入方（T4 的结算）保证，
+     * 读取时的分段修复已在 [repairSegment] 覆盖实时会话，排期日记录的分段若损坏由后续任务按需补。
+     */
+    private fun repairScheduleDays(
+        records: List<ScheduleDayRecord>,
+        warnings: MutableList<String>,
+    ): List<ScheduleDayRecord> {
+        val kept = mutableListOf<ScheduleDayRecord>()
+        val seenDayKeys = HashSet<String>()
+        for (record in records) {
+            if (!isValidDayKey(record.dayKey)) {
+                warnings += "丢弃日期键 ${record.dayKey} 非法的排期日记录"
+                continue
+            }
+            if (!seenDayKeys.add(record.dayKey)) {
+                warnings += "丢弃重复日期键的排期日记录 ${record.dayKey}"
+                continue
+            }
+            kept += record
+        }
+        return kept
     }
 
     private fun dayKeyOf(wallMs: Long, zoneId: ZoneId): String =

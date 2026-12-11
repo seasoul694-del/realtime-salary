@@ -2,6 +2,7 @@ package com.realtimesalary.ui
 
 import android.content.Context
 import com.realtimesalary.core.DebugMetricsRecord
+import com.realtimesalary.data.HomeMode
 import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.LedgerCodec
 import com.realtimesalary.data.SalaryDefaults
@@ -22,8 +23,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -79,6 +82,24 @@ class AppState(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val _wallClock = MutableStateFlow(System.currentTimeMillis())
+
+    /**
+     * 当前墙钟毫秒，每秒由 `RealTimeSalaryApp` 既有的 RESUMED 循环推进一次。
+     *
+     * 排期页的金额只依赖墙钟与排期配置两个已知量，因此它需要的是一个每秒可见的墙钟，
+     * 而不是实时模式的会话时长。这里复用同一个循环，不新增第二个循环，
+     * 依据设计文档 6.2 第 3 条「复用 ui/RealTimeSalaryApp.kt 的既有 RESUMED 循环」。
+     *
+     * 实时页不订阅本流，因此本流每秒发出新值不会让实时页多一次重组。
+     */
+    val wallClock: StateFlow<Long> = _wallClock.asStateFlow()
+
+    /** 由根组合的每秒循环调用，刷新墙钟。 */
+    fun tickWallClock(nowWallMs: Long = System.currentTimeMillis()) {
+        _wallClock.value = nowWallMs
+    }
+
     /** 引擎状态流，每秒刷新，由各叶子可组合项单独订阅。 */
     val engineState: StateFlow<EarningUiState> = controller.uiState
 
@@ -115,6 +136,23 @@ class AppState(
     suspend fun stop(): OperationResult = controller.stop()
 
     suspend fun setMultiplier(value: Double): OperationResult = controller.setMultiplier(value)
+
+    /**
+     * 切换首页当前页并持久化到账本 `homeMode`。
+     *
+     * 顺序是「先写盘，成功后才更新界面」，依据排期计划书 6.1 第 4 行、8.4 表第 4 行与
+     * 设计文档 5.2 已确认的口径：写盘失败则停留原页并提示原因。
+     *
+     * 本方法只写 `homeMode` 一个字段，其余字段整份沿用当前账本，因此不产生任何计数数据变更，
+     * 符合设计文档 5.5 第 2 条「锁定期间不得修改任何计数数据」。
+     */
+    suspend fun saveHomeMode(mode: HomeMode): SaveOutcome {
+        val current = controller.ledger.value
+            ?: repository.loadLedger().ledger
+        if (current.homeMode == mode) return SaveOutcome(true)
+        val outcome = repository.saveLedger(current.copy(homeMode = mode))
+        return outcome
+    }
 
     /** 取出一次提示文案，用于 4.2 第 10 项的 2 秒轻提示。 */
     fun consumeNotice(): String? = controller.consumeNotice()

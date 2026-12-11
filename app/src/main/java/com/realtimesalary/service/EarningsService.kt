@@ -20,9 +20,12 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.realtimesalary.MainActivity
 import com.realtimesalary.R
+import com.realtimesalary.data.HomeMode
+import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.SalaryRepository
 import com.realtimesalary.domain.EarningUiState
 import com.realtimesalary.domain.OperationResult
+import com.realtimesalary.domain.ScheduleCalculator
 import com.realtimesalary.domain.SessionController
 import com.realtimesalary.domain.TimerState
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +55,21 @@ import kotlinx.coroutines.launch
  * - 点击结束 → stopForeground 并停止服务；
  * - 从最近任务划掉 → 服务保持运行，记录以最后一次心跳为准（6.3）；
  * - 设备重启 → 不自动启动（不申请 RECEIVE_BOOT_COMPLETED），由下次打开应用时恢复。
+ *
+ * 排期模式（设计文档 12.1 至 12.3）：
+ * 本服务在两个模式下共用同一套刷新循环与同一个通知渠道，只在「通知写什么」与「什么条件下停」上分叉。
+ * - 启动条件：`homeMode = SCHEDULE` 且 `schedule.enabled` 且当日在启用日之后，进入应用即启动，
+ *   不等用户点「开始」，判定唯一来源是 [NotificationContent.shouldRunScheduleService]；
+ * - 刷新频率：与实时模式完全相同，亮屏 1 秒、熄屏 10 秒，沿用 5.3；
+ * - 通知内容：标题为今日已赚金额，正文为当前段、今日已计、排期时薪，口径见
+ *   [NotificationContent.scheduleFields]；
+ * - 动作按钮：排期模式不提供任何手动截止按钮，只保留点击打开应用，依据设计文档 12.3 与
+ *   排期计划书 7 节表第 6 行；
+ * - 跨日：三个启动条件在零点之后照旧成立，服务不停，通知内容自动切换到次日统计；
+ * - 从排期切回实时：收到 [ACTION_MODE_REALTIME] 或 [ACTION_SERVICE_STOP] 即停止前台服务。
+ *
+ * 三个「不新增」的清单，依据排期计划书 7 节表第 8 行与本次任务书：不新增 RECEIVE_BOOT_COMPLETED、
+ * 不新增精确闹钟、不新增任何网络调用。
  */
 class EarningsService : Service() {
 
@@ -82,6 +100,15 @@ class EarningsService : Service() {
     private var postedBody: String? = null
 
     private var refreshCount: Long = 0L
+
+    /**
+     * 本服务当前在跑哪个模式的通知，null 表示尚未判定。
+     *
+     * 判定来源只有一个：账本的 `homeMode`，见 [NotificationContent.shouldRunScheduleService]。
+     * 该字段只记录「上次写进通知的是哪个模式」，用于跨日与模式切换时的日志与文案分叉，
+     * 不参与任何计费，排期金额一律由墙钟一次算出。
+     */
+    private var activeMode: HomeMode? = null
 
     /** 5.3：屏幕亮/灭切换刷新频率。两个广播只能在运行时注册，清单里声明无效。 */
     private val screenReceiver = object : BroadcastReceiver() {
@@ -129,6 +156,8 @@ class EarningsService : Service() {
             ACTION_RESUME -> handleResumeRequest()
             ACTION_STOP -> handleStopRequest()
             ACTION_SERVICE_STOP -> stopForegroundAndSelf("应用内已结束计时")
+            // 排期模式从排期切回实时时停止前台服务，依据设计文档 12.1 表第 3 行。
+            ACTION_MODE_REALTIME -> stopForegroundAndSelf("首页已切回实时模式")
             else -> refreshNow()
         }
         // 5.4 与 8 小时后台计时：进程被系统回收后由 START_STICKY 重新拉起。
@@ -169,9 +198,8 @@ class EarningsService : Service() {
      */
     private fun startForegroundIfNeeded() {
         if (foregroundStarted) return
-        val state = controller.uiState.value
-        val (title, body) = notificationTexts(state, state.timerState == TimerState.PAUSED)
-        val notification = buildNotification(title, body, state.timerState == TimerState.PAUSED)
+        val payload = currentPayload() ?: realtimePayload(controller.uiState.value, paused = false)
+        val notification = buildNotification(payload)
         val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
@@ -185,9 +213,10 @@ class EarningsService : Service() {
                 foregroundServiceType,
             )
             foregroundStarted = true
-            postedTitle = title
-            postedBody = body
-            Log.i(TAG, "已进入前台服务，通知标题：$title")
+            postedTitle = payload.title
+            postedBody = payload.body
+            activeMode = payload.mode
+            Log.i(TAG, "已进入前台服务，模式 ${payload.mode}，通知标题：${payload.title}")
             if (!canPostNotification()) {
                 notificationsSuppressed = true
                 Log.i(TAG, "通知不可见（权限关闭或渠道关闭），前台服务继续运行但不显示通知（5.3 第 4 行）")
@@ -199,8 +228,61 @@ class EarningsService : Service() {
         }
     }
 
+    /**
+     * 一次刷新。先判模式，再走各自的路径，两条路径共用同一个刷新循环与同一个通知渠道。
+     *
+     * 排期模式优先：只要账本仍是排期页且配置已启用，就按排期口径写通知，不依赖引擎是否有会话。
+     * 这一步必须在实时分支的 IDLE 判断之前，否则排期模式下引擎常年空闲会把服务直接停掉。
+     */
     private fun refreshNow() {
         if (stopping) return
+        val ledger = repository.ledger.value
+        if (ledger != null && NotificationContent.shouldRunScheduleService(ledger, System.currentTimeMillis())) {
+            refreshSchedule(ledger)
+            return
+        }
+        // 从排期切回实时、或排期被停用：本服务此前在跑排期通知，此时停止，
+        // 依据设计文档 12.1 表第 3 行与排期计划书 7 节表第 3 行。
+        if (activeMode == HomeMode.SCHEDULE) {
+            Log.i(TAG, "首页已离开排期模式，停止前台服务")
+            stopForegroundAndSelf("首页已离开排期模式")
+            return
+        }
+        refreshRealtime()
+    }
+
+    /**
+     * 排期模式的刷新，对应设计文档 12.1 与 12.2。
+     *
+     * 与实时模式的区别只有两点，其余（可见性复查、间隔、去重、前台服务行为）完全相同：
+     * 1. 读数由墙钟一次算出，不调用 `controller.tick()`，因为排期金额与时长为纯函数，不需要引擎状态；
+     * 2. 三个启动条件在此重新判定一次，跨日时本地日期变化，条件照旧成立，通知内容随之切到次日统计。
+     */
+    private fun refreshSchedule(ledger: Ledger) {
+        val nowWallMs = System.currentTimeMillis()
+        val fields = NotificationContent.scheduleFields(ledger, nowWallMs)
+        if (fields == null) {
+            // 薪资设置通不过校验或窗口总时长为 0，算不出排期时薪，不显示排期通知。
+            Log.i(TAG, "排期配置算不出排期时薪，停止前台服务")
+            stopForegroundAndSelf("排期配置无法折算时薪")
+            return
+        }
+        val canPost = canPostNotification()
+        if (canPost && notificationsSuppressed) {
+            notificationsSuppressed = false
+            Log.i(TAG, "通知恢复可见，重新开始秒级刷新")
+        }
+        if (!canPost && !notificationsSuppressed) {
+            notificationsSuppressed = true
+            Log.i(TAG, "通知被关闭，停止刷新通知，计时继续（5.3 第 4 行）")
+        }
+        // 排期模式没有「暂停」这个概念，循环常驻，间隔只由屏幕状态与通知可见性决定。
+        ensureRefreshLoop()
+        if (canPost) post(schedulePayload(fields))
+    }
+
+    /** 实时模式的刷新，行为与 v0.1.0 逐行一致。 */
+    private fun refreshRealtime() {
         val state = controller.tick()
         when (state.timerState) {
             TimerState.RUNNING -> {
@@ -216,13 +298,13 @@ class EarningsService : Service() {
                 // 通知不可见时把循环降为 10 秒一次，只做可见性复查，不调用 notify；
                 // 用户在系统设置里重新打开通知后最多 10 秒自动恢复每秒刷新。
                 ensureRefreshLoop()
-                if (canPost) post(state, paused = false)
+                if (canPost) post(realtimePayload(state, paused = false))
             }
 
             TimerState.PAUSED -> {
                 // 5.4：暂停时停止秒级刷新，通知标题改为「已暂停」。
                 cancelRefreshLoop()
-                post(state, paused = true)
+                post(realtimePayload(state, paused = true))
             }
 
             TimerState.IDLE -> {
@@ -247,6 +329,7 @@ class EarningsService : Service() {
      *
      * 5.3：亮屏 1 秒、熄屏 10 秒；通知被用户关闭时不做通知刷新，循环降为 10 秒一次
      * 仅用于复查可见性，既不再调用 notify，也能在通知重新打开后自动恢复刷新。
+     * 排期模式沿用这两档，不新增第三档，依据设计文档 12.1 表第 4、5 行。
      */
     private fun currentIntervalMs(): Long = when {
         notificationsSuppressed -> NotificationContent.SCREEN_OFF_INTERVAL_MS
@@ -258,15 +341,38 @@ class EarningsService : Service() {
         refreshJob = null
     }
 
-    private fun post(state: EarningUiState, paused: Boolean) {
+    /**
+     * 一条待写入通知的标题、正文与模式标记。
+     *
+     * @property mode 该条通知属于哪个模式，写入后记到 [activeMode]，用于模式切换时决定是否停服务。
+     * @property paused 是否处于暂停态。排期模式没有暂停，恒为 false。
+     * @property actionsEnabled 是否挂动作按钮。排期模式恒为 false，见设计文档 12.3。
+     */
+    private data class NotificationPayload(
+        val title: String,
+        val body: String,
+        val mode: HomeMode,
+        val paused: Boolean = false,
+        val actionsEnabled: Boolean = true,
+    )
+
+    /** 当前应当显示哪条通知；判不出排期时返回 null，由调用方退回实时口径。 */
+    private fun currentPayload(): NotificationPayload? {
+        val ledger = repository.ledger.value ?: return null
+        if (!NotificationContent.shouldRunScheduleService(ledger, System.currentTimeMillis())) return null
+        val fields = NotificationContent.scheduleFields(ledger, System.currentTimeMillis()) ?: return null
+        return schedulePayload(fields)
+    }
+
+    private fun post(payload: NotificationPayload) {
         if (!foregroundStarted || !canPostNotification()) return
-        val (title, body) = notificationTexts(state, paused)
-        if (title == postedTitle && body == postedBody) return
-        val notification = buildNotification(title, body, paused)
+        if (payload.title == postedTitle && payload.body == postedBody) return
+        val notification = buildNotification(payload)
         try {
             NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
-            postedTitle = title
-            postedBody = body
+            postedTitle = payload.title
+            postedBody = payload.body
+            activeMode = payload.mode
             refreshCount += 1
             if (refreshCount % 60L == 0L) {
                 Log.i(TAG, "通知刷新累计 $refreshCount 次，当前间隔 ${currentIntervalMs()}ms")
@@ -278,7 +384,7 @@ class EarningsService : Service() {
     }
 
     /** 5.3 的通知文案：标题「今日已赚 ¥金额」，正文「本次 HH:MM:SS，时薪 ¥金额，倍率 m」。 */
-    private fun notificationTexts(state: EarningUiState, paused: Boolean): Pair<String, String> {
+    private fun realtimePayload(state: EarningUiState, paused: Boolean): NotificationPayload {
         val fields = NotificationContent.fields(state, repository.ledger.value?.settings)
         val title = if (paused) {
             getString(R.string.notif_title_paused)
@@ -291,14 +397,65 @@ class EarningsService : Service() {
             fields.hourlyText,
             fields.multiplierText,
         )
-        return title to body
+        return NotificationPayload(title, body, HomeMode.REALTIME, paused = paused)
     }
 
-    private fun buildNotification(title: String, body: String, paused: Boolean): Notification {
+    /**
+     * 排期模式的通知文案，对应设计文档 12.2 的两行表。
+     *
+     * 标题固定为「今日已赚 ¥金额」，与实时模式共用 `R.string.notif_title_running`，
+     * 两者文案完全相同，不另建一个同义键。
+     *
+     * 正文按设计文档 6.4 的四态分叉，四态的判定来源是 `ScheduleCalculator.position`，
+     * 本类不自己再判一次窗口。正文不出现折合金额，因此「今日已计」不与标题金额做除法校验，
+     * 依据设计文档 12.2 第 955 行。
+     */
+    private fun schedulePayload(fields: ScheduleNotificationFields): NotificationPayload {
+        val title = getString(R.string.notif_title_running, fields.todayAmountText)
+        val body = when (fields.state) {
+            ScheduleCalculator.State.IN_WINDOW -> getString(
+                R.string.schedule_notif_body_in_window,
+                fields.windowIndex,
+                fields.segmentClockText,
+                fields.elapsedText,
+                fields.hourlyText,
+            )
+
+            ScheduleCalculator.State.NOT_STARTED -> getString(
+                R.string.schedule_notif_body_not_started,
+                fields.windowIndex,
+                fields.segmentClockText,
+                fields.elapsedText,
+                fields.hourlyText,
+            )
+
+            ScheduleCalculator.State.ON_BREAK -> getString(
+                R.string.schedule_notif_body_on_break,
+                fields.windowIndex,
+                fields.segmentClockText,
+                fields.elapsedText,
+                fields.hourlyText,
+            )
+
+            ScheduleCalculator.State.FINISHED -> getString(
+                R.string.schedule_notif_body_finished,
+                fields.elapsedText,
+                fields.hourlyText,
+            )
+        }
+        return NotificationPayload(
+            title = title,
+            body = body,
+            mode = HomeMode.SCHEDULE,
+            actionsEnabled = false,
+        )
+    }
+
+    private fun buildNotification(payload: NotificationPayload): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_recent_history)
-            .setContentTitle(title)
-            .setContentText(body)
+            .setContentTitle(payload.title)
+            .setContentText(payload.body)
             .setContentIntent(openAppIntent())
             // 5.3：常驻、不可滑动清除。
             .setOngoing(true)
@@ -310,8 +467,12 @@ class EarningsService : Service() {
             .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, pauseActionLabel(paused), actionIntent(if (paused) ACTION_RESUME else ACTION_PAUSE))
-            .addAction(0, getString(R.string.notif_action_stop), actionIntent(ACTION_STOP))
+        if (payload.actionsEnabled) {
+            // 5.3 的实时模式：暂停/继续与结束两个动作按钮。
+            builder.addAction(0, pauseActionLabel(payload.paused), actionIntent(if (payload.paused) ACTION_RESUME else ACTION_PAUSE))
+            builder.addAction(0, getString(R.string.notif_action_stop), actionIntent(ACTION_STOP))
+        }
+        // 排期模式不挂任何动作按钮，只保留点击打开应用，见设计文档 12.3。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // 让前台服务通知立即显示，不要按系统默认延迟约 10 秒出现。
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -422,6 +583,15 @@ class EarningsService : Service() {
 
         /** 应用内已经结束会话，只需要停止服务，不再调用引擎。 */
         const val ACTION_SERVICE_STOP: String = "com.realtimesalary.action.SERVICE_STOP"
+
+        /**
+         * 首页从排期页切回实时页，停止排期模式的前台服务。
+         *
+         * 与 [ACTION_SERVICE_STOP] 分开命名：前者由引擎的结束会话回调发出，语义是「会话结束」；
+         * 本指令语义是「模式切换」，两者都不调用引擎，但日志与排查需要区分，
+         * 依据设计文档 12.1 表第 3 行与排期计划书 7 节表第 3 行。
+         */
+        const val ACTION_MODE_REALTIME: String = "com.realtimesalary.action.MODE_REALTIME"
 
         /** 5.3 与 5.5：IMPORTANCE_LOW 渠道，无声、不震动、不显示角标。 */
         fun createChannel(context: Context) {
