@@ -63,6 +63,7 @@ fun SelectChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val (fill, border) = capsuleAppearance(selected)
     Box(
@@ -70,14 +71,18 @@ fun SelectChip(
             .clip(RoundedCornerShape(percent = 50))
             .background(fill)
             .border(1.dp, border, RoundedCornerShape(percent = 50))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = AppType.Body,
-            color = if (selected) AppColors.TextPrimary else AppColors.TextSecondary,
+            color = when {
+                !enabled -> AppColors.TextWeak
+                selected -> AppColors.TextPrimary
+                else -> AppColors.TextSecondary
+            },
             textAlign = TextAlign.Center,
         )
     }
@@ -121,19 +126,21 @@ fun ModeSegmentedRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     SingleChoiceSegmentedButtonRow(modifier = modifier) {
         labels.forEachIndexed { index, label ->
             SegmentedButton(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
+                enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = labels.size),
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor = AppColors.PurpleDeep,
-                    activeContentColor = AppColors.TextPrimary,
+                    activeContentColor = if (enabled) AppColors.TextPrimary else AppColors.TextWeak,
                     activeBorderColor = AppColors.PurplePrimary,
                     inactiveContainerColor = AppColors.CardHighlight,
-                    inactiveContentColor = AppColors.TextSecondary,
+                    inactiveContentColor = if (enabled) AppColors.TextSecondary else AppColors.TextWeak,
                     inactiveBorderColor = AppColors.Outline,
                 ),
                 icon = {},

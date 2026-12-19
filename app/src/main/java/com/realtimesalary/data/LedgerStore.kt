@@ -392,7 +392,14 @@ object LedgerCodec {
     /**
      * 排期配置的语义修复，对应排期计划书 8.1 的七行表与设计文档 10.3、10.4。
      *
-     * 逐条处理，每条修复都写一条 [warnings]，顺序与账本里的段顺序一致，便于对账。
+     * 工作日套 [WorkSchedule.windows] 与周末套 [WorkSchedule.weekendWindows] 各修复一次，
+     * 两套互不比较，规则完全相同，见 [repairWindowList]。工作日套的警告文案保持 v0.2.0 原样，
+     * 周末套的文案把前缀换成「周末排期配置」以便区分。
+     *
+     * 周末套在 [WorkSchedule.weekendEnabled] 为 false 时同样修复并保留：该内容此时不参与计算，
+     * 但保留它能让用户下次打开开关时看到上次配置的时间，而不是被静默清空。
+     *
+     * 单套 [repairWindowList] 逐条处理，每条修复都写一条 [warnings]，顺序与账本里的段顺序一致，便于对账。
      * 1. 段数超过 [ScheduleRules.MAX_WINDOWS] 时保留前 [ScheduleRules.MAX_WINDOWS] 段。
      * 2. `startMinute` 不在 0 至 1439 时丢弃该段。
      * 3. `endMinute` 不在 0 至 1440 时丢弃该段。排期计划书 8.1 未写该范围，
@@ -414,18 +421,52 @@ object LedgerCodec {
         today: LocalDate,
         warnings: MutableList<String>,
     ): WorkSchedule {
-        val candidates = if (schedule.windows.size > ScheduleRules.MAX_WINDOWS) {
-            warnings += "排期配置共 ${schedule.windows.size} 段，超过上限 ${ScheduleRules.MAX_WINDOWS} 段，" +
-                "已保留前 ${ScheduleRules.MAX_WINDOWS} 段"
-            schedule.windows.take(ScheduleRules.MAX_WINDOWS)
+        val repairedWindows = repairWindowList(schedule.windows, LABEL_SCHEDULE, warnings)
+        val repairedWeekendWindows = repairWindowList(schedule.weekendWindows, LABEL_WEEKEND, warnings)
+
+        val enabledFromDayKey = if (schedule.enabledFromDayKey.isBlank() ||
+            isValidDayKey(schedule.enabledFromDayKey)
+        ) {
+            schedule.enabledFromDayKey
         } else {
-            schedule.windows
+            val replacement = today.toString()
+            warnings += "排期启用日 ${schedule.enabledFromDayKey} 非法，已改为当日 $replacement"
+            replacement
+        }
+
+        return WorkSchedule(
+            windows = repairedWindows,
+            enabled = schedule.enabled,
+            enabledFromDayKey = enabledFromDayKey,
+            weekendWindows = repairedWeekendWindows,
+            weekendEnabled = schedule.weekendEnabled,
+        )
+    }
+
+    /**
+     * 单套时间段的语义修复，规则见 [repairSchedule] 的 1 至 6 条。
+     *
+     * @param windows 待修复的时间段列表，工作日套或周末套。
+     * @param label 警告文案的前缀，工作日套取 [LABEL_SCHEDULE]，周末套取 [LABEL_WEEKEND]。
+     *   工作日套的文案保持 v0.2.0 原样，周末套通过前缀区分，避免两套的警告混在一起无法分辨。
+     */
+    private fun repairWindowList(
+        windows: List<ScheduleWindow>,
+        label: String,
+        warnings: MutableList<String>,
+    ): List<ScheduleWindow> {
+        val candidates = if (windows.size > ScheduleRules.MAX_WINDOWS) {
+            warnings += "${label}共 ${windows.size} 段，超过上限 ${ScheduleRules.MAX_WINDOWS} 段，" +
+                "已保留前 ${ScheduleRules.MAX_WINDOWS} 段"
+            windows.take(ScheduleRules.MAX_WINDOWS)
+        } else {
+            windows
         }
 
         // 第一遍：逐段校验起止分钟数、时长与倍率，得到结构合法的候选段。
         val structurallyValid = mutableListOf<Pair<Int, ScheduleWindow>>()
         for ((index, window) in candidates.withIndex()) {
-            val position = "排期配置第 ${index + 1} 段"
+            val position = "${label}第 ${index + 1} 段"
             if (window.startMinute !in 0..ScheduleRules.LAST_START_MINUTE) {
                 warnings += "$position 的上班时间 ${window.startMinute} 分钟不在 0 至 " +
                     "${ScheduleRules.LAST_START_MINUTE} 之内，已丢弃该段"
@@ -468,7 +509,7 @@ object LedgerCodec {
                 start < keptEnd && keptStart < end
             }
             if (blocker != null) {
-                warnings += "排期配置第 ${index + 1} 段与第 ${blocker.first + 1} 段时间重叠，" +
+                warnings += "${label}第 ${index + 1} 段与第 ${blocker.first + 1} 段时间重叠，" +
                     "已丢弃第 ${index + 1} 段"
                 continue
             }
@@ -477,26 +518,10 @@ object LedgerCodec {
         }
 
         // 重叠判定会打乱顺序，这里按账本里的原始顺序输出，保证界面上的段号稳定。
-        val repairedWindows = structurallyValid
+        return structurallyValid
             .filter { it.first in keptIndices }
             .sortedBy { it.first }
             .map { it.second }
-
-        val enabledFromDayKey = if (schedule.enabledFromDayKey.isBlank() ||
-            isValidDayKey(schedule.enabledFromDayKey)
-        ) {
-            schedule.enabledFromDayKey
-        } else {
-            val replacement = today.toString()
-            warnings += "排期启用日 ${schedule.enabledFromDayKey} 非法，已改为当日 $replacement"
-            replacement
-        }
-
-        return WorkSchedule(
-            windows = repairedWindows,
-            enabled = schedule.enabled,
-            enabledFromDayKey = enabledFromDayKey,
-        )
     }
 
     /**
@@ -528,6 +553,15 @@ object LedgerCodec {
 
     private fun dayKeyOf(wallMs: Long, zoneId: ZoneId): String =
         Instant.ofEpochMilli(wallMs).atZone(zoneId).toLocalDate().toString()
+
+    /**
+     * 两组时间段在警告文案里的前缀。
+     *
+     * [LABEL_SCHEDULE] 必须保持「排期配置」原样，v0.2.0 的既有测试逐条断言这些文案；
+     * [LABEL_WEEKEND] 取「周末排期配置」，让两套的警告能够分辨。
+     */
+    private const val LABEL_SCHEDULE: String = "排期配置"
+    private const val LABEL_WEEKEND: String = "周末排期配置"
 }
 
 /**

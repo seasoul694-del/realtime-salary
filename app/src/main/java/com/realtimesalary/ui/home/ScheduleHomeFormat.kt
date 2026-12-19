@@ -3,6 +3,7 @@ package com.realtimesalary.ui.home
 import com.realtimesalary.core.MoneyFormat
 import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.data.ScheduleDayRecord
+import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.ScheduleCalculator
 import java.time.LocalDate
@@ -133,6 +134,10 @@ object ScheduleHomeFormat {
      * @property statusDetail 状态行说明，例如「13:00 - 18:00，距下班还有 04:15:00」。
      * @property windowIndex 段内时的段号，1 起；其余三态为 null。
      * @property multiplier 当前段倍率，非段内为 null。
+     * @property basisText 状态行下方的小字，说明今日按哪一套排期计算，
+     *   例如「今日按周末排期计算」，依据交接文档 3.9 节。
+     * @property noWork 今日是否属于「周末不工作」：周末启用独立排期但周末套为空。
+     *   为 true 时界面使用资源文件里的对应文案，与 [statusTitle] 的纯 JVM 文案逐字一致。
      */
     data class StatusReadout(
         val clockText: String,
@@ -140,18 +145,72 @@ object ScheduleHomeFormat {
         val statusDetail: String,
         val windowIndex: Int?,
         val multiplier: Double?,
+        val basisText: String = "",
+        val noWork: Boolean = false,
     )
+
+    /**
+     * 今日是否属于「周末不工作」：周末且周末启用独立排期但周末套为空，当日没有生效窗口。
+     *
+     * 这是 [ScheduleRules.windowsFor] 返回空列表的第四种情形中特定的一类，
+     * 供首页在算不出时薪且有有效薪资设置时显示「今日不工作」而非配置引导。
+     */
+    fun isNoWorkDay(schedule: WorkSchedule, today: LocalDate): Boolean =
+        ScheduleRules.isWeekend(today) && schedule.weekendEnabled &&
+            ScheduleRules.windowsFor(schedule, today).isEmpty()
+
+    /**
+     * 周末不工作日没有时薪可折算小数位，退回薪资设置的固定小数位或默认两位。
+     */
+    fun decimalsForZeroDay(settings: SalarySettings): Int =
+        if (settings.decimals in MoneyFormat.OVERRIDE_DECIMALS) settings.decimals else 2
+
+    /**
+     * 今日按哪一套排期计算，供排期首页状态行下方的小字使用。
+     *
+     * 判据与计费内核同一个入口：周末且 [WorkSchedule.weekendEnabled] 为 true 时按周末套计算，
+     * 其余情形（工作日，或周末未启用独立排期沿用工作日套）按工作日套计算。
+     * 周末启用但周末套为空表示周末不工作，仍显示按周末排期计算，与状态「今日不工作」并列。
+     */
+    fun basisText(schedule: WorkSchedule, today: LocalDate): String = when {
+        !ScheduleRules.isWeekend(today) -> "今日按工作日排期计算"
+        schedule.weekendEnabled -> "今日按周末排期计算"
+        else -> "今日按工作日排期计算"
+    }
 
     /**
      * 按当前时刻的位置生成第 4 项与第 8 项的读数，四态文案与设计文档 6.4 表逐行一致。
      *
      * @param schedule 当前排期配置，用于取段号与时刻文案。
+     * @param today 判定当日用哪一套时间段，默认取设备本地今天。
+     *
+     * 按日期取时间段（T6）：未上班时的第一段与休息中时的下一段，都从 [today] 当日生效的那一套
+     * （[ScheduleRules.windowsFor]）里取，与 [ScheduleCalculator.position] 使用同一个入口。
+     *
+     * 周末不工作的特殊状态：周末启用且 [WorkSchedule.weekendEnabled] 为 true 而周末套为空时，
+     * 当日没有生效窗口，四态之外的文案是「今日不工作」，计时器显示「—」，
+     * 依据交接文档 3.9 节与手工验收 M-02。其余三态的文案与 v0.2.0 逐字相同。
      */
     fun statusReadout(
         position: ScheduleCalculator.Position,
         schedule: WorkSchedule,
+        today: LocalDate = LocalDate.now(),
     ): StatusReadout {
         val hit = position.hit
+        val windows = ScheduleRules.windowsFor(schedule, today)
+        val basis = basisText(schedule, today)
+        // 周末启用独立排期但周末套为空：周末不工作，当日没有生效窗口。
+        if (windows.isEmpty() && ScheduleRules.isWeekend(today) && schedule.weekendEnabled) {
+            return StatusReadout(
+                clockText = "—",
+                statusTitle = "今日不工作",
+                statusDetail = "周末未设置工作时间，当日不计算金额",
+                windowIndex = null,
+                multiplier = null,
+                basisText = basis,
+                noWork = true,
+            )
+        }
         return when {
             position.state == ScheduleCalculator.State.IN_WINDOW && hit != null -> {
                 val span = "${ScheduleHomeText.timeOfDay(hit.window.startMinute)} - " +
@@ -162,11 +221,13 @@ object ScheduleHomeFormat {
                     statusDetail = "$span，距下班还有 ${clock(hit.remainingSeconds)}",
                     windowIndex = hit.index,
                     multiplier = hit.window.multiplier,
+                    basisText = basis,
                 )
             }
 
             position.state == ScheduleCalculator.State.NOT_STARTED -> {
-                val first = schedule.windows.minByOrNull { it.startMinute }
+                // 未上班时的第一段取当日生效的那一套：工作日取工作日套，周末取周末套或沿用工作日套。
+                val first = windows.minByOrNull { it.startMinute }
                 val startText = first?.let { ScheduleHomeText.timeOfDay(it.startMinute) } ?: "--:--"
                 val index = position.nextWindowIndex ?: 1
                 StatusReadout(
@@ -175,13 +236,15 @@ object ScheduleHomeFormat {
                     statusDetail = "到上班时间后自动按排期计算",
                     windowIndex = null,
                     multiplier = null,
+                    basisText = basis,
                 )
             }
 
             position.state == ScheduleCalculator.State.ON_BREAK -> {
                 val index = position.nextWindowIndex
                 val nextStart = index?.let { idx ->
-                    schedule.windows.getOrNull(idx - 1)?.let { ScheduleHomeText.timeOfDay(it.startMinute) }
+                    // 休息中时的下一段同样取当日生效的那一套。
+                    windows.getOrNull(idx - 1)?.let { ScheduleHomeText.timeOfDay(it.startMinute) }
                 } ?: "--:--"
                 StatusReadout(
                     clockText = "休息中",
@@ -189,6 +252,7 @@ object ScheduleHomeFormat {
                     statusDetail = "段与段之间不计费，下一段开始后恢复",
                     windowIndex = null,
                     multiplier = null,
+                    basisText = basis,
                 )
             }
 
@@ -198,6 +262,7 @@ object ScheduleHomeFormat {
                 statusDetail = "次日零点按排期配置自动恢复计算",
                 windowIndex = null,
                 multiplier = null,
+                basisText = basis,
             )
         }
     }
@@ -276,13 +341,15 @@ object ScheduleHomeFormat {
     ): ScheduleCalculator.DayBilling {
         if (voided) {
             // 作废日只需要窗口总时长来画空进度条，金额与已过秒数都为 0。
-            val totalSeconds = schedule.totalWindowMinutes.toLong() * 60L
+            // 按当日生效的那一套取窗口（T6）：周末启用后 W、段数与段起止都可能与工作日不同。
+            val windows = ScheduleRules.windowsFor(schedule, today)
+            val totalSeconds = windows.sumOf { it.durationMinutes }.toLong() * 60L
             return ScheduleCalculator.DayBilling(
                 dayKey = today.toString(),
                 amount = 0.0,
                 elapsedWindowSeconds = 0L,
                 totalWindowSeconds = totalSeconds,
-                slices = schedule.windows.mapIndexed { index, window ->
+                slices = windows.mapIndexed { index, window ->
                     ScheduleCalculator.WindowSlice(
                         index = index + 1,
                         window = window,

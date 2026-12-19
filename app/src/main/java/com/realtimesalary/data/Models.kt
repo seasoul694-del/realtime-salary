@@ -1,5 +1,7 @@
 package com.realtimesalary.data
 
+import java.time.DayOfWeek
+import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
 /**
@@ -129,18 +131,25 @@ data class ScheduleWindow(
 /**
  * 排期模式的配置，见排期计划书 5.3。
  *
- * @property windows 工作段列表，顺序即用户配置顺序。账本解析时按 [ScheduleRules.MAX_WINDOWS] 截断。
+ * @property windows 工作日（周一至周五）的工作段列表，顺序即用户配置顺序。
+ *   账本解析时按 [ScheduleRules.MAX_WINDOWS] 截断。
  * @property enabled 是否启用排期模式。
  * @property enabledFromDayKey 启用日，格式 yyyy-MM-dd。空串表示用户尚未设置，不算非法值。
+ * @property weekendWindows 周末（周六、周日）的工作段列表，默认空列表。只有 [weekendEnabled]
+ *   为 true 时才生效；为 true 且该列表为空时表示周末不工作，当日金额为 0。
+ * @property weekendEnabled 周末是否使用单独的一套排期。默认 false，此时周末沿用 [windows]。
+ *   周末是否单独设置由用户显式开启，不按日期自动判断。
  */
 @Serializable
 data class WorkSchedule(
     val windows: List<ScheduleWindow> = emptyList(),
     val enabled: Boolean = false,
     val enabledFromDayKey: String = "",
+    val weekendWindows: List<ScheduleWindow> = emptyList(),
+    val weekendEnabled: Boolean = false,
 ) {
 
-    /** 当日窗口总时长 W，单位分钟，等于各段时长之和。换算成小时的除 60 由计费层负责。 */
+    /** 工作日套的窗口总时长 W，单位分钟，等于 [windows] 各段时长之和。换算成小时的除 60 由计费层负责。 */
     val totalWindowMinutes: Int
         get() = windows.sumOf { it.durationMinutes }
 }
@@ -195,6 +204,34 @@ object ScheduleRules {
     /** 判断倍率是否落在四个合法值上。NaN 与 Infinity 一律视为非法。 */
     fun isAllowedMultiplier(multiplier: Double): Boolean =
         multiplier.isFinite() && MULTIPLIERS.any { it == multiplier }
+
+    /**
+     * 判断某一天是否属于周末。判据只有 [LocalDate.dayOfWeek]，即周六或周日。
+     *
+     * 不处理法定节假日与调休，依据排期计划书 1.4 与 2026-12-15 的主人裁决。
+     */
+    fun isWeekend(date: LocalDate): Boolean =
+        date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+
+    /**
+     * 取某一天实际生效的时间段列表，是「某一天用哪一套时间段」的唯一判定入口。
+     *
+     * 四种情形：
+     * 1. 工作日（周一至周五）：返回 [WorkSchedule.windows]，行为与 v0.2.0 完全一致。
+     * 2. 周末且 [WorkSchedule.weekendEnabled] 为 true 且 [WorkSchedule.weekendWindows] 非空：
+     *    返回 [WorkSchedule.weekendWindows]。
+     * 3. 周末且 [WorkSchedule.weekendEnabled] 为 true 但 [WorkSchedule.weekendWindows] 为空：
+     *    返回空列表，表示周末不工作，当日金额为 0。
+     * 4. 周末且 [WorkSchedule.weekendEnabled] 为 false：返回 [WorkSchedule.windows]，沿用工作日。
+     *
+     * 不处理法定节假日与调休，判据只有 [isWeekend]。
+     */
+    fun windowsFor(schedule: WorkSchedule, date: LocalDate): List<ScheduleWindow> = when {
+        !isWeekend(date) -> schedule.windows
+        schedule.weekendEnabled && schedule.weekendWindows.isNotEmpty() -> schedule.weekendWindows
+        schedule.weekendEnabled -> emptyList()
+        else -> schedule.windows
+    }
 }
 
 /**

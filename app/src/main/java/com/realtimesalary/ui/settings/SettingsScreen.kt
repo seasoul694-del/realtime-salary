@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     app: AppState,
     onOpenDebug: () -> Unit,
+    onOpenScheduleSetup: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -193,6 +194,16 @@ fun SettingsScreen(
                 )
             }
         }
+        Hairline()
+
+        // 2026-12-16 新增：排期设置的固定入口，避免只能经排期首页倍率胶囊进入。
+        SettingRow(
+            title = "排期设置",
+            description = "修改工作日与周末的工作时段，上下班时间可滚动选择",
+            trailing = {
+                TextAction(text = "进入", onClick = onOpenScheduleSetup)
+            },
+        )
         Hairline()
 
         // 4.5 第 4 项：数据导出，生成 CSV 并调用系统分享。

@@ -79,7 +79,7 @@ class ScheduleUiConstraintVerifyTest {
 
         // 统计页的两处：月汇总合计金额与当月最高日条纹与金额。
         assertTrue(statsScreenSource.contains("style = AppType.MonthTotal"))
-        assertTrue(statsScreenSource.contains("day.isHighest -> AppColors.Tiffany"))
+        assertTrue(statsScreenSource.contains("highest -> AppColors.Tiffany"))
         assertTrue(statsScreenSource.contains(".background(if (highest) AppColors.Tiffany else AppColors.PurplePrimary)"))
         // 第三处是既有的结束按钮，排期模式下没有这个按钮。
         val common = Sources.kotlin("com/realtimesalary/ui/components/Common.kt")
@@ -240,24 +240,27 @@ class ScheduleUiConstraintVerifyTest {
     fun `统计页每秒重组范围只限今日金额与月汇总卡两个数字`() {
         // 墙钟只作为 State 往下传，顶层不读它的值。
         assertEquals("StatsScreen 顶层只能读一次 wallClock.value", 1, Sources.count(statsScreenSource, "wallClock.value"))
-        // 今日金额只有两个读取点：月合计派生状态与今日行金额叶子。
-        assertEquals(2, Sources.count(statsScreenSource, "todayAmount.value"))
+        // 今日金额有三个读取点：月合计派生状态、今日整数分派生状态与今日行金额叶子。
+        assertEquals(3, Sources.count(statsScreenSource, "todayAmount.value"))
         val leafIndex = statsScreenSource.indexOf("private fun TodayAmountText(")
         assertTrue("今日金额叶子必须存在", leafIndex > 0)
         assertTrue(
-            "两处读取必须在月合计派生状态与今日金额叶子内",
+            "三处读取必须在派生状态与今日金额叶子内",
             statsScreenSource.indexOf("todayAmount.value") < leafIndex &&
                 statsScreenSource.lastIndexOf("todayAmount.value") > leafIndex,
         )
         assertTrue(statsScreenSource.contains("derivedStateOf"))
-        // 非今日行仍用普通 Text 显示固定金额，不读逐秒状态。
-        assertTrue(statsScreenSource.contains("StatsFormat.money(day.roundedAmount, decimals)"))
+        // 0.3.0 T10：非今日行金额随生长动画增长，读同一个 Animatable，不读逐秒状态。
+        assertTrue(statsScreenSource.contains("private fun GrowingAmountText("))
+        val growingStart = statsScreenSource.indexOf("private fun GrowingAmountText(")
+        val growingSlice = statsScreenSource.substring(growingStart)
+        assertFalse("非今日行金额不得读逐秒状态", growingSlice.substringBefore("\n@Composable").contains("todayAmount"))
         // 日行本体不读逐秒状态：DayRow 函数体内不得出现 todayAmount.value。
         val dayRow = functionSlice(statsScreenSource, "private fun DayRow(")
         assertFalse("日行本体不得读逐秒金额", dayRow.contains("todayAmount.value"))
-        // 条纹动画参数不受排期影响。
-        assertTrue(statsScreenSource.contains("StatsSpec.ROW_DURATION_MS"))
-        assertTrue(statsScreenSource.contains("StatsSpec.EASE") || statsScreenSource.contains("StatsSpec.ROW"))
+        // 条纹动画参数不受排期影响；0.3.0 T10 改用弹簧参数，不再用固定时长与缓动曲线。
+        assertTrue(statsScreenSource.contains("StatsSpec.SPRING_DAMPING_RATIO"))
+        assertTrue(statsScreenSource.contains("StatsSpec.SPRING_STIFFNESS"))
     }
 
     @Test

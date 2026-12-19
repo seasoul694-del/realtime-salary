@@ -126,9 +126,12 @@ object NotificationContent {
         if (ledger == null) return false
         if (ledger.homeMode != HomeMode.SCHEDULE) return false
         if (!ledger.schedule.enabled) return false
-        if (ledger.schedule.windows.isEmpty()) return false
+        // 按当日取时间段（T5）：工作日取 windows，周末按 weekendEnabled 取周末套或沿用工作日套。
+        // 周末启用但周末套为空表示周末不工作，当日没有生效窗口，服务不启动或按停止处理。
+        val day = localDateOf(nowWallMs, zoneId)
+        if (ScheduleRules.windowsFor(ledger.schedule, day).isEmpty()) return false
         val enabledFrom = parseDayKey(ledger.schedule.enabledFromDayKey) ?: return true
-        return !localDateOf(nowWallMs, zoneId).isBefore(enabledFrom)
+        return !day.isBefore(enabledFrom)
     }
 
     /** 排期前台服务在这一刻应当执行的动作，取值含义见 [scheduleServiceAction]。 */
@@ -187,13 +190,14 @@ object NotificationContent {
     ): ScheduleNotificationFields? {
         val settings = ledger.settings
         val schedule = ledger.schedule
-        val rates = ScheduleCalculator.ratesOrNull(settings, schedule) ?: return null
+        val day = localDateOf(nowWallMs, zoneId)
+        // 时薪 H_eff 按当日生效那一套折算（T5）：工作日与周末的 W 不同，H_eff 也不同。
+        val rates = ScheduleCalculator.ratesOrNull(settings, schedule, day) ?: return null
         val decimals = when (settings.decimals) {
             MoneyFormat.AUTO_DECIMALS -> rates.decimals
             in MoneyFormat.OVERRIDE_DECIMALS -> settings.decimals
             else -> rates.decimals
         }
-        val day = localDateOf(nowWallMs, zoneId)
         // 启用排期的第一日没有昨日窗口，不能凭空多计一段，口径与 ScheduleMaterializer 同名判据一致。
         val includeTail = includesPreviousDayTail(day, schedule.enabledFromDayKey)
         val billing = ScheduleCalculator.dayBilling(
@@ -211,7 +215,8 @@ object NotificationContent {
         val amount = if (voided) 0.0 else billing.amount
         val elapsedSeconds = if (voided) 0L else billing.elapsedWindowSeconds
         val position = ScheduleCalculator.position(nowWallMs, schedule, zoneId)
-        val windows = schedule.windows
+        // 下一段与段号来自当日生效的那一套窗口；当前段直接取 position.hit.window，不另查表。
+        val windows = ScheduleRules.windowsFor(schedule, day)
         val currentWindow = position.hit?.window
         val nextWindow = position.nextWindowIndex
             ?.let { index -> windows.getOrNull(index - 1) }

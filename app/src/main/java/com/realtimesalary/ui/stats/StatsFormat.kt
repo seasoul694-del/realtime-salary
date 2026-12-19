@@ -258,6 +258,80 @@ object StatsFormat {
     fun dailyAverageOf(totalCents: Long, attendanceDays: Int): Double =
         if (attendanceDays > 0) amountOfCents(totalCents) / attendanceDays else 0.0
 
+    // ---------- 0.3.0 需求 2：今日行条纹跟随今日实时金额（交接文档第 4 节）----------
+
+    /**
+     * 除今日外各日整数分中的最高值，作为今日条纹比例的基准最高分。
+     *
+     * 不含今日，是因为今日的金额每秒由实时值替换，不能把落盘的旧值当作基准。
+     */
+    fun highestCentsExcept(days: List<StatsAggregator.DayStat>, dayKey: String): Long {
+        var highest = 0L
+        for (day in days) {
+            if (day.dayKey != dayKey && day.amountCents > highest) highest = day.amountCents
+        }
+        return highest
+    }
+
+    /** 当月实时最高分，等于其余各日最高分与今日实时整数分中的较大者。 */
+    fun liveHighestCents(otherHighestCents: Long, todayCents: Long): Long =
+        maxOf(otherHighestCents, todayCents)
+
+    /**
+     * 今日行的条纹比例，每秒重算：今日实时整数分除以当月实时最高分，封顶 1。
+     * 最高分为 0 时返回 0。
+     */
+    fun todayBarFraction(todayCents: Long, otherHighestCents: Long): Float =
+        barFraction(todayCents, liveHighestCents(otherHighestCents, todayCents))
+
+    /**
+     * 今日是否已成为当月最高日（与其余各日相比严格超过，且今日金额大于 0）。
+     *
+     * 并列最高时沿用聚合器的口径：最早出现的日期为最高日，今日不抢最高日颜色。
+     */
+    fun isTodayHighest(todayCents: Long, otherHighestCents: Long): Boolean =
+        todayCents > 0L && todayCents > otherHighestCents
+
+    /** 合成一个空的今日行，用于排期启用当日但账本尚无当日记录的展示。 */
+    fun emptyTodayDay(today: LocalDate): StatsAggregator.DayStat = StatsAggregator.DayStat(
+        dayKey = today.toString(),
+        date = today,
+        durationMs = 0L,
+        amount = 0.0,
+        roundedAmount = 0.0,
+        amountCents = 0L,
+        isHighest = false,
+        barFraction = 0f,
+        segments = emptyList(),
+    )
+
+    /**
+     * 今日行是否应当在统计页出现：排期已启用、当前查看的是今日所在月份、
+     * 且今日不早于启用日。启用日为空视为没有起始限制，与 [liveScheduleAmount] 一致。
+     */
+    fun todayRowEligible(
+        enabled: Boolean,
+        enabledFromDayKey: String,
+        today: LocalDate,
+        period: MonthPeriod,
+    ): Boolean {
+        if (!enabled) return false
+        if (period.year != today.year || period.month != today.monthValue) return false
+        if (enabledFromDayKey.isBlank()) return true
+        val from = parseDayKey(enabledFromDayKey) ?: return true
+        return !today.isBefore(from)
+    }
+
+    /** 若可见行里尚无今日，则把合成的空今日行插到首位；已有今日行时原样返回。 */
+    fun withTodayRow(
+        visibleDays: List<StatsAggregator.DayStat>,
+        today: LocalDate,
+    ): List<StatsAggregator.DayStat> {
+        val key = today.toString()
+        if (visibleDays.any { it.dayKey == key }) return visibleDays
+        return listOf(emptyTodayDay(today)) + visibleDays
+    }
+
     /** 解析 `yyyy-MM-dd` 的日期键，空串与非法日期都返回 null。 */
     private fun parseDayKey(dayKey: String): LocalDate? =
         if (dayKey.isBlank()) null else runCatching { LocalDate.parse(dayKey) }.getOrNull()

@@ -36,16 +36,28 @@ private const val MINUTES_PER_DAY: Int = ScheduleRules.MINUTES_PER_DAY
  * 排期配置的编辑草稿，对应排期计划书 6.4 的第 1 至 4 项。
  *
  * @property windows 工作段列表，顺序即界面上的段号顺序。
+ * @property weekendWindows 周末（周六、周日）单独设置时使用的工作段列表，只有 [weekendEnabled] 为真时才生效；
+ *   为空表示周末不工作。周末未启用时周末沿用 [windows]。
+ * @property weekendEnabled 周末是否单独设置。关闭时周末沿用 [windows]。
  * @property enabledFromDayKey 账本里已保存的启用日。保存时若为空则写入当日，
  *   依据设计文档 4.6 第 1 条与排期计划书 7 节的启动条件。
  */
 data class ScheduleDraft(
     val windows: List<ScheduleWindow>,
+    val weekendWindows: List<ScheduleWindow> = emptyList(),
+    val weekendEnabled: Boolean = false,
     val enabledFromDayKey: String = "",
 ) {
 
     /** 段数，界面显示在「工作段数」行。 */
     val count: Int get() = windows.size
+
+    /**
+     * 当前展示的那一套窗口：工作日显示 [windows]；
+     * 周末单独设置开启时显示 [weekendWindows]，关闭时周末沿用工作日，仍显示 [windows]。
+     */
+    fun displayedWindows(weekend: Boolean): List<ScheduleWindow> =
+        if (weekend && weekendEnabled) weekendWindows else windows
 
     /** 是否可以减少段数，下限 1 段。 */
     val canRemoveSegment: Boolean get() = windows.size > MIN_WINDOWS
@@ -56,6 +68,8 @@ data class ScheduleDraft(
     /** 当前草稿折算出的排期配置。保存与预览卡都走这一个出口，避免两处形状不一致。 */
     fun toSchedule(todayKey: String = ""): WorkSchedule = WorkSchedule(
         windows = windows,
+        weekendWindows = weekendWindows,
+        weekendEnabled = weekendEnabled,
         // 页面上没有独立的启用开关，计划书 6.4 的六项里也没有这一项；保存一次即视为启用，
         // 否则配置写进账本却永远不生效。启用日只在首次保存时确定为当日，之后不再改写。
         enabled = windows.isNotEmpty(),
@@ -67,8 +81,21 @@ data class ScheduleDraft(
      *
      * 减少时从末尾截断。增加时新段接在最后一段下班时刻之后、时长 1 小时、倍率 1.0，
      * 便于用户在此基础上微调；若接不上当日剩余时长则回绕到次日零点起算，形成跨午夜段。
+     *
+     * 工作日一套下限 1 段；[weekend] 为真时编辑周末一套，允许 0 段表示周末不工作，
+     * 上限仍为 6 段。两套各自独立增减，互不影响。
      */
-    fun withCount(value: Int): ScheduleDraft {
+    fun withCount(value: Int, weekend: Boolean = false): ScheduleDraft {
+        if (weekend) {
+            val target = value.coerceIn(MIN_WEEKEND_WINDOWS, ScheduleRules.MAX_WINDOWS)
+            if (target == weekendWindows.size) return this
+            if (target < weekendWindows.size) return copy(weekendWindows = weekendWindows.take(target))
+            val added = weekendWindows.toMutableList()
+            while (added.size < target) {
+                added += nextSegmentAfter(added.lastOrNull())
+            }
+            return copy(weekendWindows = added.toList())
+        }
         val target = value.coerceIn(MIN_WINDOWS, ScheduleRules.MAX_WINDOWS)
         if (target == windows.size) return this
         if (target < windows.size) return copy(windows = windows.take(target))
@@ -80,54 +107,61 @@ data class ScheduleDraft(
     }
 
     /** 修改某段的上班时刻。越界值先夹到 0 至 1435 并按 5 分钟对齐。 */
-    fun withStart(index: Int, minute: Int): ScheduleDraft {
-        val window = windows.getOrNull(index) ?: return this
+    fun withStart(index: Int, minute: Int, weekend: Boolean = false): ScheduleDraft {
+        val window = (if (weekend) weekendWindows else windows).getOrNull(index) ?: return this
         val aligned = alignStart(minute)
         if (aligned == window.startMinute) return this
-        return replace(index, window.copy(startMinute = aligned))
+        return replace(index, window.copy(startMinute = aligned), weekend)
     }
 
     /** 修改某段的下班时刻。越界值先夹到 0 至 1440（1440 表示当日 24:00）并按 5 分钟对齐。 */
-    fun withEnd(index: Int, minute: Int): ScheduleDraft {
-        val window = windows.getOrNull(index) ?: return this
+    fun withEnd(index: Int, minute: Int, weekend: Boolean = false): ScheduleDraft {
+        val window = (if (weekend) weekendWindows else windows).getOrNull(index) ?: return this
         val aligned = alignEnd(minute)
         if (aligned == window.endMinute) return this
-        return replace(index, window.copy(endMinute = aligned))
+        return replace(index, window.copy(endMinute = aligned), weekend)
     }
 
     /** 修改某段的倍率。非法值不写入草稿，仍由保存校验兜底。 */
-    fun withMultiplier(index: Int, multiplier: Double): ScheduleDraft {
-        val window = windows.getOrNull(index) ?: return this
+    fun withMultiplier(index: Int, multiplier: Double, weekend: Boolean = false): ScheduleDraft {
+        val window = (if (weekend) weekendWindows else windows).getOrNull(index) ?: return this
         if (!ScheduleRules.isAllowedMultiplier(multiplier)) return this
         if (multiplier == window.multiplier) return this
-        return replace(index, window.copy(multiplier = multiplier))
+        return replace(index, window.copy(multiplier = multiplier), weekend)
     }
 
     /** 上班时刻按 5 分钟一档推进，[steps] 为负表示往前，回绕范围 0 至 1435。 */
-    fun stepStart(index: Int, steps: Int): ScheduleDraft {
-        val window = windows.getOrNull(index) ?: return this
+    fun stepStart(index: Int, steps: Int, weekend: Boolean = false): ScheduleDraft {
+        val window = (if (weekend) weekendWindows else windows).getOrNull(index) ?: return this
         val slots = MINUTES_PER_DAY / MINUTE_STEP
         val current = alignStart(window.startMinute) / MINUTE_STEP
         val next = wrap(current + steps, slots)
-        return withStart(index, next * MINUTE_STEP)
+        return withStart(index, next * MINUTE_STEP, weekend)
     }
 
     /** 下班时刻按 5 分钟一档推进，[steps] 为负表示往前，回绕范围 0 至 1440 共 289 档。 */
-    fun stepEnd(index: Int, steps: Int): ScheduleDraft {
-        val window = windows.getOrNull(index) ?: return this
+    fun stepEnd(index: Int, steps: Int, weekend: Boolean = false): ScheduleDraft {
+        val window = (if (weekend) weekendWindows else windows).getOrNull(index) ?: return this
         val slots = MINUTES_PER_DAY / MINUTE_STEP + 1
         val current = alignEnd(window.endMinute) / MINUTE_STEP
         val next = wrap(current + steps, slots)
-        return withEnd(index, next * MINUTE_STEP)
+        return withEnd(index, next * MINUTE_STEP, weekend)
     }
 
-    private fun replace(index: Int, window: ScheduleWindow): ScheduleDraft =
-        copy(windows = windows.toMutableList().also { it[index] = window }.toList())
+    private fun replace(index: Int, window: ScheduleWindow, weekend: Boolean = false): ScheduleDraft =
+        if (weekend) {
+            copy(weekendWindows = weekendWindows.toMutableList().also { it[index] = window }.toList())
+        } else {
+            copy(windows = windows.toMutableList().also { it[index] = window }.toList())
+        }
 
     companion object {
 
         /** 段数下限，排期计划书 6.4 第 1 项与设计文档 7.1 表第 1 行的「1 至 6 段」与「默认 1 段」。 */
         const val MIN_WINDOWS: Int = 1
+
+        /** 周末一套的段数下限。0 段表示周末不工作，依据交接文档 3.2 节。 */
+        const val MIN_WEEKEND_WINDOWS: Int = 0
 
         /** 首个默认段的上班时刻 09:00，取自设计文档 7.3 的样例。 */
         const val DEFAULT_START_MINUTE: Int = 9 * 60
@@ -150,11 +184,14 @@ data class ScheduleDraft(
         )
 
         /**
-         * 用账本里已保存的配置填充草稿。空配置时取 [default]，
-         * 因为页面的保存校验会拒绝 0 段，界面不该一进来就是非法状态。
+         * 用账本里已保存的配置填充草稿。工作日为空时取 [default]，
+         * 因为页面的保存校验会拒绝工作日 0 段，界面不该一进来就是非法状态。
+         * 周末一套原样保留：空列表在开关打开时表示周末不工作，不补默认段。
          */
         fun fromSchedule(schedule: WorkSchedule): ScheduleDraft = ScheduleDraft(
             windows = schedule.windows.ifEmpty { default.windows },
+            weekendWindows = schedule.weekendWindows,
+            weekendEnabled = schedule.weekendEnabled,
             enabledFromDayKey = schedule.enabledFromDayKey,
         )
 

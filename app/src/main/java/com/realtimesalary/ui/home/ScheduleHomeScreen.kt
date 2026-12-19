@@ -29,7 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.realtimesalary.R
 import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.WorkSchedule
@@ -46,6 +48,7 @@ import com.realtimesalary.ui.components.PrimaryActionButton
 import com.realtimesalary.ui.components.SectionCard
 import com.realtimesalary.ui.theme.AppColors
 import com.realtimesalary.ui.theme.AppType
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
@@ -83,7 +86,9 @@ fun ScheduleHomeScreen(
     val zoneId = remember { ZoneId.systemDefault() }
     var showCurrentWindow by rememberSaveable { mutableStateOf(false) }
 
-    val rates = remember(settings, schedule) { ScheduleCalculator.ratesOrNull(settings, schedule) }
+    // 按当日取时间段（T6）：工作日与周末的 W 可能不同，H_eff 也不同。
+    val rates = remember(settings, schedule, today) { ScheduleCalculator.ratesOrNull(settings, schedule, today) }
+    val noWorkToday = remember(schedule, today) { ScheduleHomeFormat.isNoWorkDay(schedule, today) }
     val voided = remember(records, today) { ScheduleHomeFormat.isVoided(records, today) }
     val includeTail = remember(schedule.enabledFromDayKey, today) {
         ScheduleHomeFormat.includesPreviousDayTail(today, schedule.enabledFromDayKey)
@@ -110,6 +115,23 @@ fun ScheduleHomeScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         if (rates == null) {
+            if (noWorkToday && validatedRates(settings) != null) {
+                // 周末启用但周末套为 0 段：当日不工作，金额恒为 0.00，计时器显示「—」，
+                // 状态行显示「今日不工作」，依据交接文档 3.9 节与手工验收 M-02。
+                val zeroDecimals = remember(settings) { ScheduleHomeFormat.decimalsForZeroDay(settings) }
+                MainAmountBlock(
+                    billingState = tick.billing,
+                    showCurrentWindow = showCurrentWindow,
+                    decimals = zeroDecimals,
+                    onToggle = { showCurrentWindow = !showCurrentWindow },
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                TimerText(tick = tick, schedule = schedule, today = today)
+                Spacer(modifier = Modifier.height(12.dp))
+                StatusRow(tick = tick, schedule = schedule, today = today)
+                Spacer(modifier = Modifier.height(20.dp))
+                return@Column
+            }
             // 薪资设置或排期配置算不出 H_eff 时的引导。此时没有任何金额可显示，
             // 因此不渲染主金额与其余读数，避免出现一排 0 让人误以为今天没有工资。
             ScheduleConfigGuide(
@@ -140,7 +162,7 @@ fun ScheduleHomeScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         // 第 4 项：计时器 32sp，四态文案见设计文档 6.4。
-        TimerText(tick = tick, schedule = schedule)
+        TimerText(tick = tick, schedule = schedule, today = today)
         Spacer(modifier = Modifier.height(12.dp))
 
         // 第 5 项：当日窗口进度，已过窗口秒数 ÷ W。
@@ -159,7 +181,7 @@ fun ScheduleHomeScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         // 第 8 项：纯状态行，没有开始、暂停、结束，也没有「结束今日」。
-        StatusRow(tick = tick, schedule = schedule)
+        StatusRow(tick = tick, schedule = schedule, today = today)
         Spacer(modifier = Modifier.height(16.dp))
 
         // 第 9 项：今日各段。
@@ -344,9 +366,11 @@ private fun CumulativeRow(rates: ScheduleCalculator.Rates, decimals: Int) {
  * 段内显示当前段已过，未上班显示距上班，休息中显示「休息中」，已下班显示「今日已结束」。
  */
 @Composable
-private fun TimerText(tick: ScheduleTick, schedule: WorkSchedule) {
+private fun TimerText(tick: ScheduleTick, schedule: WorkSchedule, today: LocalDate) {
     val position by tick.position
-    val readout = remember(position, schedule) { ScheduleHomeFormat.statusReadout(position, schedule) }
+    val readout = remember(position, schedule, today) {
+        ScheduleHomeFormat.statusReadout(position, schedule, today)
+    }
     Text(
         text = readout.clockText,
         style = AppType.Timer,
@@ -497,19 +521,35 @@ private fun OverviewCard(
  * 依据设计文档 5.5 第 3、4 条。
  */
 @Composable
-private fun StatusRow(tick: ScheduleTick, schedule: WorkSchedule) {
+private fun StatusRow(tick: ScheduleTick, schedule: WorkSchedule, today: LocalDate) {
     val position by tick.position
-    val readout = remember(position, schedule) { ScheduleHomeFormat.statusReadout(position, schedule) }
+    val readout = remember(position, schedule, today) {
+        ScheduleHomeFormat.statusReadout(position, schedule, today)
+    }
+    // 周末不工作时使用资源文件里的文案，与 statusReadout 里的纯 JVM 文案逐字一致。
+    val title = if (readout.noWork) stringResource(R.string.schedule_status_no_work) else readout.statusTitle
+    val detail = if (readout.noWork) {
+        stringResource(R.string.schedule_status_no_work_detail)
+    } else {
+        readout.statusDetail
+    }
     SectionCard {
         Text(
-            text = readout.statusTitle,
+            text = title,
             style = AppType.Body,
             color = AppColors.TextPrimary,
         )
         Text(
-            text = readout.statusDetail,
+            text = detail,
             style = AppType.Caption,
             color = AppColors.TextSecondary,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        // 说明今日按哪一套排期计算，浅紫小字，依据交接文档 3.9 节。
+        Text(
+            text = readout.basisText,
+            style = AppType.Caption,
+            color = AppColors.PurpleLight,
             modifier = Modifier.padding(top = 4.dp),
         )
     }

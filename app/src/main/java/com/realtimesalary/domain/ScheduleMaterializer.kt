@@ -99,6 +99,11 @@ object ScheduleMaterializer {
     /**
      * 在指定账本上做一次纯函数结算，不写盘。
      *
+     * 按日期取时间段（T4）：本日窗口与跨午夜尾巴都取 [day] 当日生效的那一套
+     * （[ScheduleRules.windowsFor]），依据 2026-12-19 主人裁决「按新的一天那套」与交接文档第 9 节第 3 条：
+     * 周五 22:00-24:00 用周五（工作日套）的时段与倍率，周六 00:00-02:00 用周六（周末套）的时段与倍率；
+     * 周六那套没有跨午夜段时，周六凌晨不产生尾巴金额。折算时薪同样取 [day] 当日那一套的 H_eff。
+     *
      * @param day 被结算的日期。
      * @param settleToMs 结算时刻的墙钟毫秒，允许超出当日 24:00，超出部分被裁到当日 24:00。
      * @param settings 折算 H_eff 用的薪资设置。S-2 与 S-3 必须传**修改前**的旧设置，
@@ -126,7 +131,7 @@ object ScheduleMaterializer {
         if (enabledFrom != null && day.isBefore(enabledFrom)) {
             return Result(ledger, Status.SKIPPED_BEFORE_ENABLED, dayKey, 0.0)
         }
-        val hourlyRate = ScheduleCalculator.ratesOrNull(settings, schedule)?.hourlyRate
+        val hourlyRate = ScheduleCalculator.ratesOrNull(settings, schedule, day)?.hourlyRate
             ?: return Result(ledger, Status.SKIPPED_DISABLED, dayKey, 0.0)
 
         val dayStartMs = day.atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -140,7 +145,7 @@ object ScheduleMaterializer {
 
         val appended = if (cutoffMs > boundaryMs) {
             incrementalSegments(
-                windowList = schedule.windows,
+                windowList = ScheduleRules.windowsFor(schedule, day),
                 dayStartMs = dayStartMs,
                 dayEndMs = dayEndMs,
                 fromMs = boundaryMs,
@@ -354,10 +359,13 @@ object ScheduleMaterializer {
     // ---------- 内部实现 ----------
 
     /**
-     * 计算 [fromMs] 到 [toMs] 之间新发生的分段。
+     * 计算 [fromMs] 到 [toMs] 之间新发生的分段。两套时间段相同或不同都只传当日生效的那一套
+     * （callers 已按 [day] 取好），因此这里只有一份逻辑，不存在「昨日那套」的来源分支。
      *
-     * 每个窗口在当日最多贡献两个互不相连的时段：昨日跨午夜段溢出到本日凌晨的时段，
-     * 与本日自己的时段。两者分开计算，否则跨午夜窗口在「次日已结算一部分」时会算错起点。
+     * 每个窗口在当日最多贡献两个互不相连的时段：跨午夜段溢出到本日凌晨的时段（[includeTail] 为真时），
+     * 与本日晚间自己的时段。两者分开计算，否则跨午夜窗口在「次日本已结算一部分」时会算错起点。
+     * 跨午夜段归属新的一天：当日那套有跨午夜段，凌晨段与晚间段都取该窗口的倍率；当日那套没有跨午夜段，
+     * 凌晨不产生任何分段。
      */
     private fun incrementalSegments(
         windowList: List<com.realtimesalary.data.ScheduleWindow>,
@@ -381,19 +389,32 @@ object ScheduleMaterializer {
                 if (ownEndMs > ownStartMs) add(ownStartMs to ownEndMs)
             }
             for ((portionStart, portionEnd) in portions) {
-                val elapsedFrom = elapsedIn(portionStart, portionEnd, fromMs)
-                val elapsedTo = elapsedIn(portionStart, portionEnd, toMs)
-                val chunkMs = elapsedTo - elapsedFrom
-                if (chunkMs <= 0L) continue
-                segments += Segment(
-                    startWallMs = portionStart + elapsedFrom,
-                    durationMs = chunkMs,
-                    hourlyRate = hourlyRate,
-                    multiplier = window.multiplier,
-                )
+                addChunk(segments, portionStart, portionEnd, fromMs, toMs, hourlyRate, window.multiplier)
             }
         }
         return segments.sortedBy { it.startWallMs }
+    }
+
+    /** 把一个时段 [portionStart, portionEnd) 落在 [fromMs, toMs] 内的部分追加为一段。 */
+    private fun addChunk(
+        segments: MutableList<Segment>,
+        portionStart: Long,
+        portionEnd: Long,
+        fromMs: Long,
+        toMs: Long,
+        hourlyRate: Double,
+        multiplier: Double,
+    ) {
+        val elapsedFrom = elapsedIn(portionStart, portionEnd, fromMs)
+        val elapsedTo = elapsedIn(portionStart, portionEnd, toMs)
+        val chunkMs = elapsedTo - elapsedFrom
+        if (chunkMs <= 0L) return
+        segments += Segment(
+            startWallMs = portionStart + elapsedFrom,
+            durationMs = chunkMs,
+            hourlyRate = hourlyRate,
+            multiplier = multiplier,
+        )
     }
 
     /** 半开区间 [portionStart, portionEnd) 中早于 [cutoffMs] 的毫秒数。 */

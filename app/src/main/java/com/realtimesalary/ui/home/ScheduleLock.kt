@@ -4,6 +4,7 @@ import com.realtimesalary.data.HomeMode
 import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.ScheduleCalculator
+import java.time.LocalDate
 
 /**
  * 首页双页切换的锁定判定，对应排期计划书 6.2、8.3 与设计文档 5.3、5.4、5.5。
@@ -50,9 +51,13 @@ object ScheduleLock {
      * 排期页本身会提示先去设置页配置，若同时禁止切回实时页就形成了死路。
      * 该口径与设计文档 6.2 第 3、4 行「不在任何工作段窗口内则允许切换」一致，
      * 因为未启用的排期中不存在生效的工作段窗口。
+     *
+     * 按日期取时间段（T5）：[date] 当日生效的那一套非空才算在计数。
+     * 周末启用但周末套为空表示周末不工作，当日没有工作段，不锁。
+     * [date] 默认取设备本地今天，既有调用不改签名。
      */
-    fun scheduleCounting(schedule: WorkSchedule): Boolean =
-        schedule.enabled && schedule.windows.isNotEmpty()
+    fun scheduleCounting(schedule: WorkSchedule, date: LocalDate = LocalDate.now()): Boolean =
+        schedule.enabled && ScheduleRules.windowsFor(schedule, date).isNotEmpty()
 
     /**
      * 判定一次切换请求。
@@ -78,7 +83,13 @@ object ScheduleLock {
         // 排期页切往实时页：看窗口，不看实时会话。排期计划书 6.2 第 2、3 行与裁决 E-3。
         HomeMode.REALTIME -> {
             val hit = position.hit
-            if (scheduleCounting(schedule) && position.isInsideWindow && hit != null) {
+            // 按新的一天那套（2026-12-19 裁决）：凌晨尾巴取当日那套，是否计数也按当日判断。
+            // 两套相同时 hit.startDate 为昨日（v0.2.0 单套口径），此时按 startDate 计数与旧行为一致。
+            val hitDate = hit?.startDate ?: LocalDate.now()
+            if (scheduleCounting(schedule, hitDate) &&
+                position.isInsideWindow &&
+                hit != null
+            ) {
                 Decision.BlockedByWorkWindow(
                     windowIndex = hit.index,
                     startMinute = hit.window.startMinute,

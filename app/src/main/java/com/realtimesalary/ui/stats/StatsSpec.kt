@@ -1,16 +1,15 @@
 package com.realtimesalary.ui.stats
 
-import androidx.compose.animation.core.EaseOutCubic
-import androidx.compose.animation.core.Easing
 import androidx.compose.ui.graphics.TransformOrigin
 
 /**
- * 统计页的规格常量，把 4.4 第 3 至 5 项与 8.3 的全部数值集中到一处，便于逐项核对与单元测试。
+ * 统计页的规格常量，把 4.4 第 3 至 5 项与 8.3 的数值集中到一处，便于逐项核对与单元测试。
  *
- * 8.3 的五项参数：
- * - 单行生长时长 [ROW_DURATION_MS] 500 毫秒；
+ * 0.3.0 起条纹首次进入时改用 Compose 的弹性动画：
+ * - 阻尼比 [SPRING_DAMPING_RATIO] 0.6，过冲约 9.48%，回弹 1 至 2 次后停在目标值；
+ * - 刚度 [SPRING_STIFFNESS] 300，决定稳定时间约 385 毫秒；
  * - 相邻行起始延迟 [STAGGER_DELAY_MS] 25 毫秒；
- * - 缓动曲线 [EASING] 为 EaseOutCubic；
+ *   弹性动画没有内置延迟参数，错开由协程 delay 在 animateTo 之前完成；
  * - 生长方向从左向右，锚点 [LEFT_ANCHOR] 取左边中点；
  * - 触发时机由 [StatsPlaybackMemory] 保证只在行首次进入组合时播放。
  *
@@ -21,14 +20,18 @@ import androidx.compose.ui.graphics.TransformOrigin
  */
 object StatsSpec {
 
-    /** 8.3：单行生长时长，单位毫秒。 */
+    /** 8.3：单行生长时长，单位毫秒。弹性方案不再用固定时长，改由 [SPRING_STIFFNESS] 决定稳定时间。 */
+    @Deprecated("改用 SPRING_STIFFNESS 与 SPRING_DAMPING_RATIO")
     const val ROW_DURATION_MS: Int = 500
 
-    /** 8.3：相邻行起始延迟，单位毫秒。 */
+    /** 8.3：相邻行起始延迟，单位毫秒。弹性方案下仍保留错开感。 */
     const val STAGGER_DELAY_MS: Int = 25
 
-    /** 8.3：缓动曲线 EaseOutCubic。 */
-    val EASING: Easing = EaseOutCubic
+    /** 弹性阻尼比。0.6 对应过冲 9.48%，对应「过冲约 10%」的裁定。 */
+    const val SPRING_DAMPING_RATIO: Float = 0.6f
+
+    /** 弹性刚度。300 对应稳定时间约 385 毫秒，首个峰值约在 227 毫秒。 */
+    const val SPRING_STIFFNESS: Float = 300f
 
     /** 8.3：从左向右生长，锚点为行的左侧中点。 */
     val LEFT_ANCHOR: TransformOrigin = TransformOrigin(pivotFractionX = 0f, pivotFractionY = 0.5f)
@@ -41,6 +44,23 @@ object StatsSpec {
 
     /** 4.4 第 3 项与 8.4：一个月最多 31 行。 */
     const val MAX_ROWS: Int = 31
+
+    /**
+     * 把弹性动画的进度封顶在 0 至 1。
+     *
+     * 过冲阶段进度约到 1.0948，用于缩放条纹；用于金额时必须在 1 处封顶，
+     * 否则金额会超过目标值。负值同样按 0 处理。
+     */
+    fun clampedProgress(progress: Float): Float = progress.coerceIn(0f, 1f)
+
+    /**
+     * 生长期间应显示的金额整数分。
+     *
+     * 等于目标整数分乘以 [clampedProgress] 后向下取整：进度为 0 显示 0，进度到 1 显示目标值，
+     * 过冲期间大于 1 的进度被封顶在 1，金额始终不超过目标值。
+     */
+    fun growingCents(targetCents: Long, progress: Float): Long =
+        (targetCents.toDouble() * clampedProgress(progress).toDouble()).toLong()
 }
 
 /**

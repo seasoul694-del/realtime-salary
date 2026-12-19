@@ -12,6 +12,15 @@
     <!-- 页头，对应排期计划书 6.4 新增的 4.3.1 -->
     <string name="schedule_title">排期设置</string>
 
+    <!-- 日期类型切换：工作日一套、周末一套，依据交接文档 3.7 节 -->
+    <string name="schedule_daytype_label">日期类型</string>
+    <string name="schedule_daytype_weekday">工作日</string>
+    <string name="schedule_daytype_weekend">周末</string>
+    <string name="schedule_daytype_hint">工作日指周一至周五，周末指周六与周日。周末未单独设置时沿用工作日的时间段。</string>
+    <string name="schedule_weekend_empty_hint">周末未设置时间段时，当日不计算金额</string>
+    <string name="schedule_weekend_toggle">周末单独设置</string>
+    <string name="schedule_count_option_none">不工作</string>
+
     <!-- 第 1 项：段数选择 -->
     <string name="schedule_count_label">工作段数</string>
     <string name="schedule_count_hint">可选 1 至 6 段，每段一条独立的上下班时间</string>
@@ -22,7 +31,12 @@
     <string name="schedule_segment_title">第 %1$d 段</string>
     <string name="schedule_start_label">上班时间</string>
     <string name="schedule_end_label">下班时间</string>
-    <string name="schedule_time_step_hint">5 分钟粒度，点减号或加号调整</string>
+    <string name="schedule_time_step_hint">点按时间可滚动选择，5 分钟粒度</string>
+    <string name="schedule_time_picker_start_title">第 %1$d 段 上班时间</string>
+    <string name="schedule_time_picker_end_title">第 %1$d 段 下班时间</string>
+    <string name="schedule_time_picker_hint">上下滑动选择，点「确定」写回当前段</string>
+    <string name="schedule_time_picker_confirm">确定</string>
+    <string name="schedule_time_picker_cancel">取消</string>
     <string name="schedule_next_day_time">次日 %1$s</string>
     <string name="schedule_cross_midnight_hint">早于上班时间，表示跨到次日零点之后</string>
 
@@ -59,6 +73,10 @@
 
     <!-- 底栏「首页」的逆转符号说明，对应排期计划书 6.1 表第 2 行与设计文档 5.1 -->
     <string name="schedule_home_toggle_description">首页下辖两页，点按在实时页与排期页之间切换</string>
+
+    <!-- 周末启用但周末套为 0 段：周末不工作，首页状态行文案，依据交接文档 3.9 节与手工验收 M-02 -->
+    <string name="schedule_status_no_work">今日不工作</string>
+    <string name="schedule_status_no_work_detail">周末未设置工作时间，当日不计算金额</string>
 
     <!-- 切换锁定提示。文案不得给出「结束今日」出口，依据设计文档 5.5 第 3 条 -->
     <string name="schedule_lock_realtime_title">实时会话正在计数</string>

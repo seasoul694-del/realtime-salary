@@ -2,7 +2,7 @@
 
 安卓端实时工资应用。开始工作后主界面的金额每秒跳动，切到后台由前台服务在通知栏继续刷新；历史记录按月汇总，以日期倒序的横向条纹展示。
 
-0.2.0 起提供两种计费方式：实时页手动开始与结束计时，排期页按自定义的每日上下班时间由系统墙钟自动计算。两页共用同一份账本与同一套统计。
+0.2.0 起提供两种计费方式：实时页手动开始与结束计时，排期页按自定义的每日上下班时间由系统墙钟自动计算。两页共用同一份账本与同一套统计。0.3.0 起排期可分别为工作日与周末设置时间段，统计页今日行每秒跟随实时金额，条纹首次出现时以弹性动画生长。
 
 ## 功能
 
@@ -11,28 +11,31 @@
 - 手动倍率：1.0、1.5、2.0、3.0，切换时闭合旧分段并开启新分段。
 - 前台服务通知：应用在前台或后台亮屏时每秒更新，熄屏后每 10 秒更新。
 - 开始、暂停、继续、结束，结束前二次确认。
-- 月度统计：月合计、总工时、出勤天数、日均金额、最高单日；日期倒序，条纹自左向右生长。
+- 月度统计：月合计、总工时、出勤天数、日均金额、最高单日；日期倒序，条纹首次出现时自左向右弹性生长，过冲约 10% 后回弹一至两次再收敛，右侧金额随生长同步增长到目标值。
 - 记录保护：签入落盘审计、30 秒心跳、启动恢复对话框、账本损坏时回退备份并提示。
 - 金额小数位按时薪自适应，可固定为 2、3、4 位。
 - 固定深色紫黑主题，纯黑背景，无浅色模式。
 - 排期模式（0.2.0 新增）：自定义每日 1 至 6 段上下班时间，允许跨午夜，按系统墙钟每秒计算当日已赚，并实时同步到统计页。
+- 周末排期（0.3.0 新增）：工作日（周一至周五）与周末（周六、周日）各可设一套时间段与每段倍率。周末未单独设置时沿用工作日的一套；打开「周末单独设置」但未设任何时间段时，周末当日不工作、不计金额。只按周六周日区分，不识别法定节假日。
+- 统计页今日行（0.3.0 新增）：今日行的条纹比例与右侧金额每秒跟随今日实时金额变化，今日金额超过其余各日的最高值时今日行满格并以最高日样式显示，其余各行按新的最高值重算比例。今日行在排期启用当日即使账本尚无当日记录也会出现。
+- 弹性动画（0.3.0 新增）：统计页条纹首次进入视野时用弹簧动画（阻尼比 0.6、刚度 300）从 0 生长，同日已播放过的行不重播。
 
 ## 安装
 
-正式版 v0.2.0 已在 [Releases](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.2.0) 提供：
+正式版 v0.3.0 已在 [Releases](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.3.0) 提供：
 
-- 正式包 `realtime-salary-0.2.0-release.apk`，包名 `com.realtimesalary`，1,572,188 字节，Android 8.0（API 26）及以上。
-- debug 包 `realtime-salary-0.2.0-debug.apk`，包名 `com.realtimesalary.debug`，14,063,453 字节，可与正式包共存。
+- 正式包 `realtime-salary-0.3.0-release.apk`，包名 `com.realtimesalary`，1,594,624 字节，Android 8.0（API 26）及以上。
+- debug 包 `realtime-salary-0.3.0-debug.apk`，包名 `com.realtimesalary.debug`，14,102,273 字节，可与正式包共存。
 
 1. 在手机上打开 Release 页面，下载正式包。
 2. 允许浏览器或文件管理器安装未知来源应用。
 3. 安装后打开，首次进入薪资设置页，填写金额、每日工时与假期天数并保存；回到首页点开始。
 4. 首次启动会弹电池优化对话框，建议允许；第一次点开始时允许通知权限。
-5. 从 v0.1.0 升级可直接覆盖安装：versionCode 由 1 升到 2，签名证书与 v0.1.0 相同。
+5. 从 v0.2.0 或 v0.1.0 升级可直接覆盖安装：versionCode 由 2 升到 3，签名证书与此前各版相同。
 
 正式包签名证书 SHA-256：`d7feb23ec88d8aeddc9efa8a334a803bfab6b3b873315269e42cc2141bf44339`。
 
-上一版 v0.1.0 仍可在 [v0.1.0](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.1.0) 下载。
+上一版 v0.2.0 仍可在 [v0.2.0](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.2.0) 下载，v0.1.0 见 [v0.1.0](https://github.com/seasoul694-del/realtime-salary/releases/tag/v0.1.0)。
 
 ## 构建
 
@@ -80,6 +83,49 @@ debug 构建的「自检」页在 OPPO Find X9s Pro（ColorOS 17）上实测：
 
 - 冷启动 333 毫秒（进程启动到首次 onResume）
 - 内存峰值 PSS 152,674 KB，约 149.1 MiB
+
+## 0.3.0 新增内容
+
+- 周末单独设置：排期设置页新增「日期类型」切换，可在「工作日」（周一至周五）与「周末」（周六、周日）之间切换并分别编辑 1 至 6 段起止时间与每段倍率；打开「周末单独设置」后，周末使用自己的时间段与倍率，未设置任何时间段时周末不工作、首页显示「今日不工作」、当日不计金额；未打开时周末沿用工作日的时间段与倍率。只按周六周日区分，不识别法定节假日。
+- 两套折算：当日窗口总时长 W 与排期时薪 H_eff 按当日使用的那一套计算，当日窗口全额仍为日工资 D。跨午夜的段按自然日归属：每个自然日的凌晨与晚间窗口、倍率与时薪都取该自然日所在的那一套，例如周末有自己的跨午夜段时，周六凌晨使用周末那一套的窗口与倍率。
+- 时间选择：排期设置页的上下班时间支持点按后滚动选择，5 分钟粒度，预览卡按当前编辑的那一套显示折算结果；设置页新增「排期设置」固定入口。
+- 统计页今日行：今日行的条纹比例与右侧金额每秒跟随今日实时金额变化，其余行的数据不每秒重算；今日金额超过其余各日最高值时，今日条纹满格并以最高日样式显示，其他行按新的最高值收窄比例；排期启用当日即使账本还没有当日记录，今日行也会出现。
+- 弹性生长：统计页条纹首次进入视野时用弹簧动画从 0 自左向右生长，阻尼比 0.6、刚度 300，峰值约为目标值的 1.0948 倍，在约 227 毫秒处达到峰值后回落一至两次再收敛到满值；右侧金额读同一动画进度，与条纹同步增长到目标值，过冲期间不超过目标值；今日行的满值按今日实时比例计算，仍持续跟随。同日已播放过的行不重播。
+
+## 0.3.0 产物与签名
+
+2026-12-19 实测。本机无 adb 与模拟器，未在真机上安装 0.3.0 的 APK，真机项未验证。
+
+```powershell
+$env:JAVA_HOME='E:\project\java\jdk17'
+$env:ANDROID_HOME='E:\dsh-android'
+$env:ANDROID_SDK_ROOT='E:\dsh-android'
+& 'E:\dsh-gradle\gradle-9.6.0\bin\gradle.bat' --no-daemon --offline -PbuildDirSuffix=deep --rerun-tasks :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+输出尾部为 `BUILD SUCCESSFUL in 2m 46s` 与 `93 actionable tasks: 93 executed`，退出码 0。构建目录为 `app/build-deep/`，下文 APK 路径均相对于该目录。
+
+| 项目 | release | debug |
+| --- | --- | --- |
+| 路径 | `outputs/apk/release/app-release.apk` | `outputs/apk/debug/app-debug.apk` |
+| 字节数 | 1,594,624 | 14,102,273 |
+| 体积 | 约 1.52 MiB | 约 13.45 MiB |
+| SHA-256 | `097ACE5E7DF6398612D9479F8CADDB44038DAF2A0868BEC469B61800A5493722` | `04EF4FDC6B3142ED758E7E367E53E119ED6FB07C0246B015836F03C264E185C0` |
+| 包名 | `com.realtimesalary` | `com.realtimesalary.debug` |
+| versionName 与 versionCode | 0.3.0 与 3 | 0.3.0 与 3 |
+| minSdk 与 targetSdk | 26 与 37 | 26 与 37 |
+| 入口 Activity | `com.realtimesalary.MainActivity` | `com.realtimesalary.MainActivity` |
+| 签名证书 SHA-256 | `d7feb23ec88d8aeddc9efa8a334a803bfab6b3b873315269e42cc2141bf44339` | `cce9232fefb9c8244fc21cc39d27a7d3688b9dfd5040d391179e2bc9f253dd5b` |
+
+校验命令与结果。
+
+- `apksigner.bat verify --verbose --print-certs` 对 release 输出 `Verifies`，退出码 0，仅启用 v2 方案。签名证书 DN 为 `CN=RealTimeSalary, OU=SideLoad, O=RealTimeSalary, L=Shanghai, ST=Shanghai, C=CN`，密钥算法 RSA 4096 位，证书 SHA-256 与 0.2.0 证书相同。
+- `apksigner.bat verify --verbose --print-certs` 对 debug 输出 `Verifies`，退出码 0，仅启用 v2 方案，证书 DN 为 `C=US, O=Android, CN=Android Debug`。
+- `aapt2 dump badging` 对 release 输出 `package: name='com.realtimesalary' versionCode='3' versionName='0.3.0'`、`minSdkVersion:'26'`、`targetSdkVersion:'37'`、`launchable-activity: name='com.realtimesalary.MainActivity'`；对 debug 输出 `package: name='com.realtimesalary.debug' versionCode='3' versionName='0.3.0'`。
+- `keytool -list -v` 读取 `.signing/realtimesalary-release.jks`，证书 SHA-256 为 `D7:FE:B2:3E:C8:8D:8A:ED:DC:9E:FA:8A:33:4A:80:3B:FA:B6:B3:B8:73:31:52:69:E4:2C:C2:14:1B:F4:43:39`，与本次 release APK 的签名证书逐位相同。
+- `aapt2 dump resources` 显示正式包内含 `string/schedule_*` 资源 60 条，与 `app/src/main/res/values/strings_schedule.xml` 的 60 个键数量一致，可作为排期相关界面文案已打进正式包的证据。
+- `zipalign -c -v 4` 对两个 APK 均输出 `Verification successful`，退出码 0，4 字节对齐通过。
+- 全量单测 53 个套件 735 例，0 失败、0 错误、0 跳过，退出码 0；其中独立验收用例 37 例，见 [0.3.0 独立验收报告](docs/verification/v3-独立验收报告.md)。
 
 ## 排期模式
 
@@ -141,6 +187,7 @@ $env:ANDROID_SDK_ROOT='E:\dsh-android'
 | M6 | 记录保护 | 完成 |
 | M7 | 打包与真机验收 | 完成 |
 | M8 | 排期模式与 0.2.0 打包 | 完成 |
+| M9 | 周末排期、统计页今日行与弹性动画，0.3.0 打包 | 完成（真机项未验证） |
 
 ## 文档
 
@@ -150,6 +197,8 @@ $env:ANDROID_SDK_ROOT='E:\dsh-android'
 - [M3/M5 第 4/8 章验收报告](docs/verification/m3m5-第4章第8章验收报告.md)
 - [排期模式验收报告](docs/verification/schedule-排期模式验收报告.md)
 - [排期模式实现计划书](docs/排期模式实现计划书.md)
+- [0.3.0 独立验收报告](docs/verification/v3-独立验收报告.md)
+- [0.3.0 实现规划与执行交接](docs/0.3.0-实现规划与执行交接.md)
 - [ColorOS 留存引导](docs/adaptation/coloros-留存引导.md)
 - 设计样稿图片未包含在仓库内；设计文档与渲染脚本已入库，见 `docs/design/`。
 
@@ -180,6 +229,17 @@ $env:ANDROID_SDK_ROOT='E:\dsh-android'
 - 数据：账本 `version` 保持 1，新增字段全部带默认值，旧账本可直接解析。
 - 打包：versionCode 2、versionName 0.2.0，签名沿用同一把 `.signing/realtimesalary-release.jks`；release 1,572,188 字节，debug 14,063,453 字节，`apksigner verify` 与 `aapt2 dump badging` 结果见「0.2.0 产物与签名」。
 - 排期模式的独立验收记录全量 543 例 0 失败，见 [排期模式验收报告](docs/verification/schedule-排期模式验收报告.md)。
+
+### 0.3.0，2026-12-19
+
+- 排期：工作日（周一至周五）与周末（周六、周日）可分别设一套时间段与每段倍率；周末未单独设置时沿用工作日的一套，打开「周末单独设置」但未设任何时间段时周末不工作、当日不计金额。只按周六周日区分，不识别法定节假日。
+- 计费：当日窗口总时长 W 与排期时薪 H_eff 按当日使用的那一套计算，当日窗口全额仍为日工资 D。跨午夜的段按自然日归属，每个自然日的窗口、倍率与时薪都取该自然日所在的那一套（主人 2026-12-19 裁决：周六凌晨用周末套）。
+- 排期设置页：新增「日期类型」切换、周末开关与折算预览；上下班时间支持点按后滚动选择，5 分钟粒度；设置页新增「排期设置」固定入口。
+- 统计页今日行：今日行条纹比例与右侧金额每秒跟随今日实时金额变化；今日金额超过其余各日最高值时今日行满格并按最高日样式显示，其他行按新的最高值重算比例；排期启用当日即使账本没有当日记录也出现今日行。
+- 统计页弹性动画：条纹首次进入视野时用弹簧动画（阻尼比 0.6、刚度 300，错开延迟 25 毫秒）从 0 自左向右生长，过冲后回弹并收敛到满值；右侧金额随同一动画同步增长到目标值，过冲期间不超过目标值；已播放过的行不重播。
+- 数据：账本 `version` 保持 1，新增字段带默认值，旧账本可直接解析；修复排期时对工作日与周末两套时间段分别修复并保留。
+- 打包：versionCode 3、versionName 0.3.0，签名沿用 `.signing/realtimesalary-release.jks`，证书 SHA-256 与 0.2.0 相同；release 1,594,624 字节，debug 14,102,273 字节，详见「0.3.0 产物与签名」。
+- 验证：全量单元测试 53 个套件 735 例 0 失败，其中独立验收 37 例，见 [0.3.0 独立验收报告](docs/verification/v3-独立验收报告.md)；本机无真机，真机项未验证。
 
 ## 许可
 

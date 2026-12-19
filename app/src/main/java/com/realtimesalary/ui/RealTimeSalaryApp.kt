@@ -221,7 +221,11 @@ fun RealTimeSalaryApp(app: AppState) {
                         }
 
                         1 -> StatsScreen(app = app)
-                        else -> SettingsScreen(app = app, onOpenDebug = { showDebug = true })
+                        else -> SettingsScreen(
+                            app = app,
+                            onOpenDebug = { showDebug = true },
+                            onOpenScheduleSetup = { showScheduleSetup = true },
+                        )
                     }
                     // 切换失败或写盘失败的轻提示，2 秒后自动消失，沿用 4.2 第 10 项的提示区口径。
                     val hint = switchHint
