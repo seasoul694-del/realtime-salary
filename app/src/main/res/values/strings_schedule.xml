@@ -53,7 +53,7 @@
     <string name="schedule_preview_decimals_fixed">%1$d 位（固定）</string>
     <string name="schedule_preview_full_day">当日窗口全额</string>
     <string name="schedule_preview_with_multiplier">含倍率满额（仅作参考）</string>
-    <string name="schedule_preview_unavailable">薪资设置尚未通过校验，暂时算不出排期时薪。请先到薪资设置页填写有效金额与每日工时。</string>
+    <string name="schedule_preview_unavailable">薪资设置尚未通过校验，暂时算不出排期时薪。请先到薪资设置页填写有效金额。</string>
     <string name="schedule_preview_placeholder">—</string>
 
     <!-- 第 6 项：保存，先结算到修改时刻再写回配置 -->
@@ -62,14 +62,10 @@
     <string name="schedule_cannot_save">无法保存：%1$s</string>
     <string name="schedule_unknown_reason">未知原因</string>
 
-    <!-- 页底的今日作废入口，二次确认文案必须写明当日已记录的金额将被删除 -->
-    <string name="schedule_void_entry">今日作废</string>
-    <string name="schedule_void_caption">删除当日已记录的金额，次日零点恢复正常计算，不做撤销</string>
-    <string name="schedule_void_dialog_title">确认今日作废</string>
-    <string name="schedule_void_dialog_message">当日已记录的金额将被删除，今日排期金额归零。只作用于当日，不影响其他日期，也不影响实时模式的记录；次日零点恢复正常计算。</string>
-    <string name="schedule_void_confirm">确认作废</string>
-    <string name="schedule_void_succeeded">今日已作废</string>
-    <string name="schedule_void_failed">作废失败：%1$s</string>
+    <!--
+      2026-12-19 主人裁决：页底的「今日作废」入口与对应文案移除，
+      按日期清除统一放在设置页「清除指定日期数据」，见项目计划书第 16 节。
+    -->
 
     <!-- 底栏「首页」的逆转符号说明，对应排期计划书 6.1 表第 2 行与设计文档 5.1 -->
     <string name="schedule_home_toggle_description">首页下辖两页，点按在实时页与排期页之间切换</string>

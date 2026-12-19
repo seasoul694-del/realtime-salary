@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.realtimesalary.domain.SessionController
 import com.realtimesalary.domain.SessionEngine
+import com.realtimesalary.domain.TimerState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -199,7 +200,18 @@ object ForegroundHooks : SessionEngine.ForegroundServiceHooks {
      */
     private fun reconcileScheduleService() {
         val context = appContext ?: return
-        val ledger = SessionController.getInstance(context).ledger.value
+        val controller = SessionController.getInstance(context)
+        val ledger = controller.ledger.value
+        // 2026-12-19：「后台通知」开关对已经在运行的服务也要生效。关掉时停掉服务，计时不受影响；
+        // 此前只在启动服务前检查开关，计时中或排期服务运行中关掉开关，通知照样刷新。
+        if (ledger?.settings?.backgroundNotification == false) {
+            if (serviceRunning) {
+                Log.i(TAG, "后台通知已关闭，停止前台服务")
+                startedForSchedule = false
+                dispatch(EarningsService.ACTION_SERVICE_STOP, "后台通知已关闭")
+            }
+            return
+        }
         val action = NotificationContent.scheduleServiceAction(
             ledger = ledger,
             nowWallMs = System.currentTimeMillis(),
@@ -210,6 +222,15 @@ object ForegroundHooks : SessionEngine.ForegroundServiceHooks {
             NotificationContent.ScheduleServiceAction.START -> onScheduleModeEntered()
             NotificationContent.ScheduleServiceAction.STOP -> onScheduleModeExited()
             NotificationContent.ScheduleServiceAction.NONE -> Unit
+        }
+        // 计时中才打开开关：服务此前没有启动，这里补启动，否则本次会话一直没有通知。
+        if (action == NotificationContent.ScheduleServiceAction.NONE &&
+            !serviceRunning &&
+            controller.uiState.value.timerState != TimerState.IDLE
+        ) {
+            Log.i(TAG, "后台通知已打开且计时进行中，启动前台服务")
+            startedForSchedule = false
+            startForegroundService(context)
         }
     }
 

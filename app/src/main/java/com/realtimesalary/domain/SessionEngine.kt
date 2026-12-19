@@ -16,6 +16,7 @@ import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.data.Segment
 import com.realtimesalary.data.WorkSession
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
@@ -48,6 +49,9 @@ enum class TimerState {
  * @property sessionAmount 本次会话金额，未舍入，显示时按 d 位四舍五入。
  * @property todayElapsedMs 今日累计工时，含已结束会话的今日部分与本次会话的今日部分。
  * @property todayAmount 今日累计金额，未舍入。
+ * @property scheduleTodayElapsedMs 排期今日已计的窗口时长，毫秒。排期未启用、当日不工作或当日已清除时为 0。
+ *   2026-12-19 主人裁决：实时页用于补全临时工作，排期启用时今日进度与概览卡按「排期加手动」合计算。
+ * @property scheduleTodayAmount 排期今日已赚，未舍入，口径与排期首页一致（当日已有结算记录时锁定已结算部分）。
  */
 data class EarningSample(
     val dayKey: String,
@@ -55,6 +59,8 @@ data class EarningSample(
     val sessionAmount: Double,
     val todayElapsedMs: Long,
     val todayAmount: Double,
+    val scheduleTodayElapsedMs: Long = 0L,
+    val scheduleTodayAmount: Double = 0.0,
 )
 
 /**
@@ -62,7 +68,10 @@ data class EarningSample(
  *
  * @property recordedElapsedMs 最后一次心跳时已落盘的会话时长。
  * @property suggestedEndWallMs 建议结束时间，即最后心跳时间；心跳异常时为 null，
- * 此时按 6.2 只允许“改为现在”或“丢弃”。
+ *   此时按 6.2 只允许“改为现在”或“丢弃”。
+ * @property paused 会话被关闭时是否处于暂停态（账本 `activeSessionPaused`）。
+ *   为 true 时暂停前的工作已完整落盘，恢复选项改为「继续计时」「结束本次」「丢弃本次」，
+ *   不提供会把暂停时长计成工时的「改为现在」。2026-12-20 新增。
  */
 data class RecoveryInfo(
     val sessionId: String,
@@ -72,6 +81,7 @@ data class RecoveryInfo(
     val lastHeartbeatWallMs: Long,
     val suggestedEndWallMs: Long?,
     val observedAtWallMs: Long,
+    val paused: Boolean = false,
 )
 
 /**
@@ -91,6 +101,9 @@ data class EarningUiState(
     val recovery: RecoveryInfo?,
     val clockWarning: String?,
     val notice: String?,
+    // 当日生效的每日工时 h。2026-12-19 主人裁决「实时页的每日工时跟随排期」，取值见
+    // [RateCalculator.effectiveDailyHours]；默认值取账本保存的工时，供只构造状态的调用方与测试使用。
+    val dailyHours: Double = settings.dailyHours,
 ) {
     /** 标准时薪 H，设置未通过校验时为 0。 */
     val hourlyRate: Double
@@ -104,9 +117,9 @@ data class EarningUiState(
     val decimals: Int
         get() = rates?.decimals ?: MoneyFormat.MIN_DECIMALS
 
-    /** 3.5 节：每日目标金额，计算式 h × H。 */
+    /** 3.5 节：每日目标金额，计算式 h × H，h 取当日生效的 [dailyHours]。 */
     val dailyTargetAmount: Double
-        get() = hourlyRate * settings.dailyHours
+        get() = hourlyRate * dailyHours
 }
 
 /** 一次操作的结果。失败时 [Failed.message] 可直接作为提示文案。 */
@@ -136,9 +149,14 @@ data class InitializationResult(
 class SessionEngine(
     private val gateway: LedgerGateway,
     private val timeSource: TimeSource = AndroidTimeSource(),
-    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    // 传 null 表示跟随系统时区：每次使用时现取，用户跨时区后日界线随之变化。测试传固定时区。
+    private val zoneId: ZoneId? = null,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
+
+    /** 日期换算用的时区。生产环境每次现取系统时区，不在进程启动时固定；传入固定时区只用于测试。 */
+    private val zone: ZoneId
+        get() = zoneId ?: ZoneId.systemDefault()
 
     /**
      * M4 注入点：前台服务的启动与停止回调。
@@ -235,7 +253,8 @@ class SessionEngine(
             openAnchor = null
             openBaseDurationMs = 0L
             pendingRecovery = null
-            multiplier = 1.0
+            // 2026-12-19 主人裁决「倍率记住上次选择」：空闲时取账本里记住的倍率，不再回到 1.0。
+            multiplier = persistedMultiplier(load.ledger)
             clockWarning = null
             state = TimerState.IDLE
             refreshInternal(timeSource.read())
@@ -245,11 +264,19 @@ class SessionEngine(
         session = active
         openAnchor = null
         openBaseDurationMs = lastSegment?.durationMs ?: 0L
-        // 倍率没有独立字段（7.1 的模型里只有分段携带倍率），重启后取最后一个分段的倍率。
-        multiplier = lastSegment?.multiplier ?: 1.0
+        // 2026-12-20 修复（独立验收不通过项）：存在进行中的会话时同样取账本记住的倍率。
+        // 此前取最后一个分段的倍率；暂停中改选倍率只写账本 `multiplier`、不产生新分段，
+        // 暂停中进程被杀后重启会从最后一个分段读回旧值，违背「倍率记住上次选择」。
+        multiplier = persistedMultiplier(load.ledger)
         state = TimerState.PAUSED
         val now = timeSource.read()
-        val recovery = buildRecovery(active, load.ledger.lastHeartbeatWallMs, now.wallMs)
+        val recovery = buildRecovery(
+            current = active,
+            lastHeartbeatWallMs = load.ledger.lastHeartbeatWallMs,
+            observedWallMs = now.wallMs,
+            // 2026-12-20：暂停态被关闭时恢复选项不同，标记取自账本。
+            paused = load.ledger.activeSessionPaused,
+        )
         pendingRecovery = recovery
         refreshInternal(now)
         InitializationResult(load, recovery)
@@ -272,15 +299,16 @@ class SessionEngine(
             // 直接开始会覆盖 activeSessionId，导致旧会话永远无法结束。
             return@withLock OperationResult.Failed("账本里存在未结束的会话，请先重新载入并处理恢复")
         }
-        val validation = RateCalculator.validate(ledger.settings)
+        val now = timeSource.read()
+        // 2026-12-19：新分段的时薪快照按当日生效的每日工时折算（跟随排期）。
+        val validation = RateCalculator.validateForDate(ledger.settings, ledger.schedule, dateOf(now.wallMs))
         val rates = (validation as? RateCalculator.SettingsValidation.Accepted)?.rates
         if (rates == null) {
             val message = (validation as RateCalculator.SettingsValidation.Rejected).reason.message
             notice = message
-            refreshInternal(timeSource.read())
+            refreshInternal(now)
             return@withLock OperationResult.Failed(message)
         }
-        val now = timeSource.read()
         val newSessionId = idGenerator()
         val newSession = WorkSession(
             id = newSessionId,
@@ -300,6 +328,7 @@ class SessionEngine(
             sessions = ledger.sessions + newSession,
             activeSessionId = newSessionId,
             lastHeartbeatWallMs = now.wallMs,
+            activeSessionPaused = false,
         )
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
@@ -330,7 +359,8 @@ class SessionEngine(
         val now = timeSource.read()
         val updated = current.copy(segments = closeOpenSegment(current, now))
         val ledger = latestLedger()
-        val candidate = ledger.withSession(updated, now.wallMs)
+        // 2026-12-20：记下「暂停中被关闭」的标记，进程被杀后恢复对话框据此区分暂停态。
+        val candidate = ledger.withSession(updated, now.wallMs).copy(activeSessionPaused = true)
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
             notice = outcome.message
@@ -360,15 +390,16 @@ class SessionEngine(
             return@withLock OperationResult.Failed("存在未结束的会话，请先处理恢复")
         }
         val ledger = latestLedger()
-        val validation = RateCalculator.validate(ledger.settings)
+        val now = timeSource.read()
+        // 2026-12-19：新分段的时薪快照按当日生效的每日工时折算（跟随排期）。
+        val validation = RateCalculator.validateForDate(ledger.settings, ledger.schedule, dateOf(now.wallMs))
         val rates = (validation as? RateCalculator.SettingsValidation.Accepted)?.rates
         if (rates == null) {
             val message = (validation as RateCalculator.SettingsValidation.Rejected).reason.message
             notice = message
-            refreshInternal(timeSource.read())
+            refreshInternal(now)
             return@withLock OperationResult.Failed(message)
         }
-        val now = timeSource.read()
         val updated = current.copy(
             segments = current.segments + Segment(
                 startWallMs = now.wallMs,
@@ -377,7 +408,8 @@ class SessionEngine(
                 multiplier = multiplier,
             ),
         )
-        val candidate = ledger.withSession(updated, now.wallMs)
+        // 2026-12-20：恢复运行，清掉暂停标记。
+        val candidate = ledger.withSession(updated, now.wallMs).copy(activeSessionPaused = false)
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
             notice = outcome.message
@@ -400,6 +432,9 @@ class SessionEngine(
     /**
      * 3.4 节：切换倍率。计时中切换会闭合旧分段并开启新分段，旧时段按旧倍率结算；
      * 未计时时只记录选择值，供下一次开始或继续使用。
+     *
+     * 2026-12-19 主人裁决「倍率记住上次选择」：选择值写进账本 `multiplier`，结束计时、丢弃恢复会话与
+     * 进程重启后都保留，不再回到 1.0。
      */
     suspend fun setMultiplier(value: Double): OperationResult = mutationMutex.withLock {
         if (value !in ALLOWED_MULTIPLIERS) {
@@ -413,7 +448,9 @@ class SessionEngine(
         val current = session
         if (state == TimerState.RUNNING && current != null) {
             val ledger = latestLedger()
-            val rates = (RateCalculator.validate(ledger.settings) as? RateCalculator.SettingsValidation.Accepted)?.rates
+            // 2026-12-19：新分段的时薪快照按当日生效的每日工时折算（跟随排期）。
+            val rates = (RateCalculator.validateForDate(ledger.settings, ledger.schedule, dateOf(now.wallMs))
+                as? RateCalculator.SettingsValidation.Accepted)?.rates
             val hourlyRate = rates?.hourlyRate ?: current.segments.lastOrNull()?.hourlyRate ?: 0.0
             val closed = closeOpenSegment(current, now)
             val updated = current.copy(
@@ -424,7 +461,8 @@ class SessionEngine(
                     multiplier = value,
                 ),
             )
-            val candidate = ledger.withSession(updated, now.wallMs)
+            // 2026-12-19 主人裁决「倍率记住上次选择」：选择值随本次写盘一并写进账本。
+            val candidate = ledger.withSession(updated, now.wallMs).copy(multiplier = value)
             val outcome = gateway.saveLedger(candidate)
             if (!outcome.saved) {
                 notice = outcome.message
@@ -441,6 +479,19 @@ class SessionEngine(
             notice = "已切换为 ${multiplierLabel(value)} 倍"
             refreshInternal(now)
         } else {
+            // 未计时（含暂停）时记下选择值，并写进账本记住：2026-12-19 主人裁决「倍率记住上次选择」，
+            // 此前倍率只在内存里，结束计时与进程重启后都回到 1.0。
+            val ledger = latestLedger()
+            val candidate = ledger.copy(multiplier = value)
+            val outcome = gateway.saveLedger(candidate)
+            if (!outcome.saved) {
+                notice = outcome.message
+                refreshInternal(now)
+                return@withLock OperationResult.Failed(
+                    "切换倍率失败，账本未写入：${outcome.message ?: "未知原因"}",
+                )
+            }
+            loadedLedger = candidate
             multiplier = value
             notice = "已切换为 ${multiplierLabel(value)} 倍"
             refreshInternal(now)
@@ -470,6 +521,7 @@ class SessionEngine(
             sessions = ledger.sessions.map { if (it.id == ended.id) ended else it },
             activeSessionId = null,
             lastHeartbeatWallMs = endWallMs,
+            activeSessionPaused = false,
         )
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
@@ -484,7 +536,6 @@ class SessionEngine(
         openAnchor = null
         openBaseDurationMs = 0L
         state = TimerState.IDLE
-        multiplier = 1.0
         pendingRecovery = null
         clockWarning = null
         completedDaily = computeCompletedDaily(candidate)
@@ -516,7 +567,7 @@ class SessionEngine(
         val updated = current.copy(
             segments = current.segments.dropLast(1) + last.copy(durationMs = liveDurationMs),
         )
-        val candidate = ledger.withSession(updated, now.wallMs)
+        val candidate = ledger.withSession(updated, now.wallMs).copy(activeSessionPaused = false)
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
             notice = outcome.message
@@ -527,7 +578,9 @@ class SessionEngine(
         }
         loadedLedger = candidate
         session = updated
-        notice = outcome.message
+        // 心跳成功时不抹掉尚未显示的提示：写盘成功时 outcome.message 为 null，
+        // 直接赋值会把「已切换为 1.5 倍」这类提示在显示前清掉（2026-12-19 修复）。
+        outcome.message?.let { notice = it }
         refreshInternal(now)
         OperationResult.Success
     }
@@ -537,6 +590,107 @@ class SessionEngine(
 
     /** 6.2 的“改为现在”：按当前时间结算，心跳有效时把最后心跳到当前时间计入会话。 */
     suspend fun resolveRecoveryAtNow(): OperationResult = finishRecovery(useSuggestedEnd = false)
+
+    /**
+     * 暂停态恢复之一的「继续计时」，2026-12-20 新增。
+     *
+     * 暂停时的工作已完整落盘，这里清除恢复标记并从现在开启一个新分段（时薪按当前设置折算，
+     * 倍率取当前选择），暂停期间不计入工时。只适用于暂停态被关闭的会话。
+     */
+    suspend fun resumeRecoveredPausedSession(): OperationResult = mutationMutex.withLock {
+        val recovery = pendingRecovery
+            ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
+        if (!recovery.paused) {
+            return@withLock OperationResult.Failed("本次恢复不是暂停状态，请选择结束时间或丢弃")
+        }
+        val current = session
+            ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
+        val ledger = latestLedger()
+        val now = timeSource.read()
+        // 2026-12-19：新分段的时薪快照按当日生效的每日工时折算（跟随排期）。
+        val validation = RateCalculator.validateForDate(ledger.settings, ledger.schedule, dateOf(now.wallMs))
+        val rates = (validation as? RateCalculator.SettingsValidation.Accepted)?.rates
+        if (rates == null) {
+            val message = (validation as RateCalculator.SettingsValidation.Rejected).reason.message
+            notice = message
+            refreshInternal(now)
+            return@withLock OperationResult.Failed(message)
+        }
+        val updated = current.copy(
+            segments = current.segments + Segment(
+                startWallMs = now.wallMs,
+                durationMs = 0L,
+                hourlyRate = rates.hourlyRate,
+                multiplier = multiplier,
+            ),
+        )
+        val candidate = ledger.withSession(updated, now.wallMs).copy(activeSessionPaused = false)
+        val outcome = gateway.saveLedger(candidate)
+        if (!outcome.saved) {
+            notice = outcome.message
+            refreshInternal(now)
+            return@withLock OperationResult.Failed(
+                "继续失败，账本未写入：${outcome.message ?: "未知原因"}",
+            )
+        }
+        loadedLedger = candidate
+        session = updated
+        openAnchor = now
+        openBaseDurationMs = 0L
+        pendingRecovery = null
+        state = TimerState.RUNNING
+        clockWarning = null
+        notice = outcome.message
+        hooks?.onTimingResumed()
+        refreshInternal(now)
+        OperationResult.Success
+    }
+
+    /**
+     * 暂停态恢复之一的「结束本次」，2026-12-20 新增。
+     *
+     * 不补任何时长：结束时间取最后一个分段的结束时刻（即暂停时刻），已记录的工时报留着，
+     * 暂停期间不计入。只适用于暂停态被关闭的会话。
+     */
+    suspend fun endRecoveredPausedSession(): OperationResult = mutationMutex.withLock {
+        val recovery = pendingRecovery
+            ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
+        if (!recovery.paused) {
+            return@withLock OperationResult.Failed("本次恢复不是暂停状态，请选择结束时间或丢弃")
+        }
+        val current = session
+            ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
+        val ledger = latestLedger()
+        val now = timeSource.read()
+        val lastSegmentEnd = current.segments.maxOfOrNull { it.startWallMs + it.durationMs } ?: current.startWallMs
+        val endWallMs = lastSegmentEnd.coerceAtLeast(current.startWallMs)
+        val ended = current.copy(endWallMs = endWallMs)
+        val candidate = ledger.copy(
+            sessions = ledger.sessions.map { if (it.id == ended.id) ended else it },
+            activeSessionId = null,
+            lastHeartbeatWallMs = endWallMs,
+            activeSessionPaused = false,
+        )
+        val outcome = gateway.saveLedger(candidate)
+        if (!outcome.saved) {
+            notice = outcome.message
+            refreshInternal(now)
+            return@withLock OperationResult.Failed(
+                "结束失败，账本未写入：${outcome.message ?: "未知原因"}",
+            )
+        }
+        loadedLedger = candidate
+        session = null
+        openAnchor = null
+        openBaseDurationMs = 0L
+        pendingRecovery = null
+        state = TimerState.IDLE
+        clockWarning = null
+        completedDaily = computeCompletedDaily(candidate)
+        notice = outcome.message
+        refreshInternal(now)
+        OperationResult.Success
+    }
 
     /** 6.2 的“丢弃本次”：删除该会话。 */
     suspend fun discardRecoveredSession(): OperationResult = mutationMutex.withLock {
@@ -548,6 +702,7 @@ class SessionEngine(
             sessions = ledger.sessions.filterNot { it.id == recovery.sessionId },
             activeSessionId = null,
             lastHeartbeatWallMs = now.wallMs,
+            activeSessionPaused = false,
         )
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
@@ -563,12 +718,89 @@ class SessionEngine(
         openBaseDurationMs = 0L
         pendingRecovery = null
         state = TimerState.IDLE
-        multiplier = 1.0
         clockWarning = null
         completedDaily = computeCompletedDaily(candidate)
         notice = outcome.message
         refreshInternal(now)
         OperationResult.Success
+    }
+
+    /**
+     * 清除指定日期的当天数据，对应计划书第 16 节 2026-12-19 第 4 条。
+     *
+     * 与开始、暂停、继续、结束共用同一把锁，因此不会打断进行中的计时，也不会被随后的心跳写回覆盖。
+     * 写入以仓储里的最新账本为底，只把内存里的进行中会话覆盖回去，与 [latestLedger] 同一原则。
+     * 所选日期落在仍在记录的范围内时拒绝，账本不动，界面据此改弹「终止并清除」的警告。
+     */
+    suspend fun clearDays(days: Set<LocalDate>): DayClearOutcome = mutationMutex.withLock {
+        if (days.isEmpty()) return@withLock DayClearOutcome.Failed("未选择日期")
+        val now = timeSource.read()
+        val base = latestLedger()
+        when (val result = DayDataCleaner.clearDays(base, days, dateOf(now.wallMs), zone)) {
+            is DayDataCleaner.Result.Blocked -> {
+                refreshInternal(now)
+                DayClearOutcome.Failed("所选日期里有仍在记录的日期，请先结束计时")
+            }
+
+            is DayDataCleaner.Result.Cleared -> {
+                val outcome = gateway.saveLedger(result.ledger)
+                if (!outcome.saved) {
+                    refreshInternal(now)
+                    DayClearOutcome.Failed("清除失败，账本未写入：${outcome.message ?: "未知原因"}")
+                } else {
+                    loadedLedger = result.ledger
+                    completedDaily = computeCompletedDaily(result.ledger)
+                    refreshInternal(now)
+                    DayClearOutcome.Cleared(result.dayKeys)
+                }
+            }
+        }
+    }
+
+    /**
+     * 排期的跨日结算与启动补结算，对应设计文档 4.2 的 S-1 与 S-4。
+     *
+     * 把启用日之后、昨日之前缺的每一天按配置补成日记录，等价于把前一日结算到 24:00 并补齐中间日期。
+     * 没有缺失的日期时不写盘。写盘中途失败即停，已写入的部分保留，下一次触发继续（S-5），
+     * 失败原因送进首页提示区。界面在启动与采样日期变化时各调用一次，排期前台服务在服务重建与
+     * 跨日时也调用，入口不同、函数同一个，幂等。
+     *
+     * 与计时写盘共用同一把锁：写入以仓储里的最新账本为底，不碰内存里的进行中会话。
+     */
+    suspend fun settleScheduleDays(): ScheduleMaterializer.BackfillResult = mutationMutex.withLock {
+        val now = timeSource.read()
+        val settings = gateway.loadLedger().ledger.settings
+        val result = ScheduleMaterializer.backfillAndSave(gateway, dateOf(now.wallMs), settings, zone)
+        if (result.settledDayKeys.isNotEmpty() || result.failedDayKey != null) {
+            latestLedger()
+            if (result.failedDayKey != null) {
+                notice = "排期结算失败：${result.message ?: "未知原因"}"
+            }
+            refreshInternal(now)
+        }
+        result
+    }
+
+    /**
+     * 在引擎的写锁内执行一次外部写账本，返回 [block] 的结果。
+     *
+     * 切换首页、保存薪资设置、保存排期、排期结算都绕过引擎直接写仓储。若与引擎的写盘交错，
+     * 后写的一方会覆盖先写的一方，因此外部写入一律经本方法与计时写盘串行。
+     * [block] 执行完后引擎按 [latestLedger] 重新同步视图，内存里的账本不会滞后于仓储。
+     *
+     * [block] 内不得再调用引擎的写操作（开始、暂停、结束、清除等），那些操作要拿同一把非重入锁。
+     */
+    suspend fun <T> writeLedger(block: suspend (LedgerGateway) -> T): T = mutationMutex.withLock {
+        val result = block(gateway)
+        latestLedger()
+        refreshInternal(timeSource.read())
+        result
+    }
+
+    /** 把一条提示送进首页提示区，供自动结算失败这类没有界面的路径使用（设计文档 4.2 的 S-5：提示原因）。 */
+    fun postNotice(message: String) {
+        notice = message
+        _uiState.value = _uiState.value.copy(notice = message)
     }
 
     /** 按当前时刻重算并返回主界面状态，供 UI 与前台服务每秒调用。 */
@@ -608,6 +840,11 @@ class SessionEngine(
     private suspend fun finishRecovery(useSuggestedEnd: Boolean): OperationResult = mutationMutex.withLock {
         val recovery = pendingRecovery
             ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
+        // 2026-12-20：暂停态被关闭的会话不走「按建议时间结算」与「改为现在」，
+        // 否则会把暂停期间计成工时；只接受继续计时或结束本次。
+        if (recovery.paused) {
+            return@withLock OperationResult.Failed("会话处于暂停状态，请选择继续计时、结束本次或丢弃")
+        }
         val current = session
             ?: return@withLock OperationResult.Failed("没有待处理的恢复会话")
         val ledger = latestLedger()
@@ -641,6 +878,7 @@ class SessionEngine(
             sessions = ledger.sessions.map { if (it.id == ended.id) ended else it },
             activeSessionId = null,
             lastHeartbeatWallMs = safeEndWallMs,
+            activeSessionPaused = false,
         )
         val outcome = gateway.saveLedger(candidate)
         if (!outcome.saved) {
@@ -656,7 +894,6 @@ class SessionEngine(
         openBaseDurationMs = 0L
         pendingRecovery = null
         state = TimerState.IDLE
-        multiplier = 1.0
         clockWarning = null
         completedDaily = computeCompletedDaily(candidate)
         notice = outcome.message
@@ -665,16 +902,28 @@ class SessionEngine(
     }
 
     /**
-     * 取写账本前的最新视图：会话数据以引擎内存状态为准，薪资设置以仓储为准。
+     * 取写账本前的最新视图：以仓储里的最新账本为底，只把内存里的进行中会话覆盖回去。
      *
-     * 设置页保存设置时走 [SalaryRepository.saveSettings]，只改 settings 字段；
-     * 引擎若用自己缓存的旧设置整文件写回，会覆盖用户刚保存的参数。因此每次写账本前
-     * 都把仓储里的最新设置合并进来，避免两个写入口互相覆盖。
+     * 2026-12-19 修复（计划书第 16 节第 6 条，主人批准）：此前以引擎内存里的整份账本为底、只合并薪资设置，
+     * 而切换首页、保存排期、排期结算都绕过引擎直接写仓储，之后引擎一旦写盘就会把旧的首页模式、
+     * 排期配置与日记录写回去。进行中会话仍以内存为准：它的开放分段只由引擎推进，仓储里可能被别处改动。
+     * 薪资设置自然取自仓储，设置页保存后立即生效的要求不变。
      */
     private suspend fun latestLedger(): Ledger {
         val load = gateway.loadLedger()
         lastLoad = load
-        val merged = (loadedLedger ?: load.ledger).copy(settings = load.ledger.settings)
+        val inMemory = session
+        val merged = if (inMemory == null) {
+            load.ledger
+        } else {
+            val stored = load.ledger.sessions
+            val sessions = if (stored.any { it.id == inMemory.id }) {
+                stored.map { if (it.id == inMemory.id) inMemory else it }
+            } else {
+                stored + inMemory
+            }
+            load.ledger.copy(sessions = sessions)
+        }
         loadedLedger = merged
         completedDaily = computeCompletedDaily(merged)
         return merged
@@ -715,7 +964,7 @@ class SessionEngine(
 
     private fun buildSample(segments: List<Segment>, reading: ClockReading): EarningSample {
         val dayKey = dayKeyOf(reading.wallMs)
-        val perDay = RateCalculator.splitByDay(segments, zoneId)
+        val perDay = RateCalculator.splitByDay(segments, zone)
         val sessionToday = perDay.firstOrNull { it.dayKey == dayKey }
         val completedToday = completedDaily[dayKey]
         return EarningSample(
@@ -730,7 +979,9 @@ class SessionEngine(
     private fun refreshInternal(reading: ClockReading) {
         val ledger = loadedLedger ?: SalaryDefaults.ledger
         val segments = liveSegments(reading)
-        val validation = RateCalculator.validate(ledger.settings)
+        // 2026-12-19：按采样时刻所在自然日生效的每日工时折算（跟随排期）。
+        val today = dateOf(reading.wallMs)
+        val validation = RateCalculator.validateForDate(ledger.settings, ledger.schedule, today)
         _uiState.value = EarningUiState(
             timerState = state,
             settings = ledger.settings,
@@ -738,10 +989,14 @@ class SessionEngine(
             settingsError = (validation as? RateCalculator.SettingsValidation.Rejected)?.reason?.message,
             multiplier = multiplier,
             segments = segments,
-            sample = buildSample(segments, reading),
+            sample = buildSample(segments, reading).let { sample ->
+                val (scheduleAmount, scheduleElapsedMs) = schedulePartToday(ledger, reading.wallMs)
+                sample.copy(scheduleTodayAmount = scheduleAmount, scheduleTodayElapsedMs = scheduleElapsedMs)
+            },
             recovery = pendingRecovery,
             clockWarning = clockWarning,
             notice = notice,
+            dailyHours = RateCalculator.effectiveDailyHours(ledger.settings, ledger.schedule, today),
         )
     }
 
@@ -774,7 +1029,7 @@ class SessionEngine(
         for (workSession in ledger.sessions) {
             if (workSession.id == ledger.activeSessionId) continue
             if (workSession.endWallMs == null) continue
-            for (day in RateCalculator.splitByDay(workSession.segments, zoneId)) {
+            for (day in RateCalculator.splitByDay(workSession.segments, zone)) {
                 val existing = totals[day.dayKey]
                 totals[day.dayKey] = if (existing == null) {
                     day
@@ -794,6 +1049,7 @@ class SessionEngine(
         current: WorkSession,
         lastHeartbeatWallMs: Long,
         observedWallMs: Long,
+        paused: Boolean,
     ): RecoveryInfo {
         val heartbeatValid = lastHeartbeatWallMs > 0L &&
             lastHeartbeatWallMs <= observedWallMs &&
@@ -806,6 +1062,7 @@ class SessionEngine(
             lastHeartbeatWallMs = lastHeartbeatWallMs,
             suggestedEndWallMs = if (heartbeatValid) lastHeartbeatWallMs else null,
             observedAtWallMs = observedWallMs,
+            paused = paused,
         )
     }
 
@@ -816,7 +1073,25 @@ class SessionEngine(
     }
 
     private fun dayKeyOf(wallMs: Long): String =
-        Instant.ofEpochMilli(wallMs).atZone(zoneId).toLocalDate().toString()
+        Instant.ofEpochMilli(wallMs).atZone(zone).toLocalDate().toString()
+
+    /** 墙钟毫秒所在的本地日期，供按日折算每日工时使用。 */
+    private fun dateOf(wallMs: Long): LocalDate =
+        Instant.ofEpochMilli(wallMs).atZone(zone).toLocalDate()
+
+    /** 账本里记住的倍率；取值不在四个合法值里（旧账本或损坏数据）时回到 1.0。 */
+    private fun persistedMultiplier(ledger: Ledger): Double =
+        ledger.multiplier.takeIf { it in ALLOWED_MULTIPLIERS } ?: 1.0
+
+    /**
+     * 排期今日已赚与已计窗口时长，口径与排期首页一致，供实时页按「排期加手动」合计。
+     * 排期未启用、当日不工作（算不出排期时薪）或当日已清除时返回 0。
+     * 当日已有结算记录时，已结算部分锁定，边界之后按当前配置实时计算。
+     */
+    private fun schedulePartToday(ledger: Ledger, nowWallMs: Long): Pair<Double, Long> {
+        val display = ScheduleMaterializer.todayDisplayBilling(ledger, nowWallMs, zone) ?: return 0.0 to 0L
+        return display.amount to display.elapsedWindowSeconds * 1_000L
+    }
 
     companion object {
 
@@ -872,7 +1147,24 @@ class SessionController internal constructor(
 
     suspend fun resolveRecoveryAtNow(): OperationResult = engine.resolveRecoveryAtNow()
 
+    /** 暂停态恢复的「继续计时」，见 [SessionEngine.resumeRecoveredPausedSession]。 */
+    suspend fun resumeRecoveredPausedSession(): OperationResult = engine.resumeRecoveredPausedSession()
+
+    /** 暂停态恢复的「结束本次」，见 [SessionEngine.endRecoveredPausedSession]。 */
+    suspend fun endRecoveredPausedSession(): OperationResult = engine.endRecoveredPausedSession()
+
     suspend fun discardRecoveredSession(): OperationResult = engine.discardRecoveredSession()
+
+    suspend fun clearDays(days: Set<LocalDate>): DayClearOutcome = engine.clearDays(days)
+
+    /** 排期的跨日结算与启动补结算，见 [SessionEngine.settleScheduleDays]。 */
+    suspend fun settleScheduleDays(): ScheduleMaterializer.BackfillResult = engine.settleScheduleDays()
+
+    /** 在引擎的写锁内执行一次外部写账本，见 [SessionEngine.writeLedger]。 */
+    suspend fun <T> writeLedger(block: suspend (LedgerGateway) -> T): T = engine.writeLedger(block)
+
+    /** 把一条提示送进首页提示区，见 [SessionEngine.postNotice]。 */
+    fun postNotice(message: String) = engine.postNotice(message)
 
     fun tick(): EarningUiState = engine.tick()
 

@@ -29,9 +29,8 @@ class V3StaticChecksVerifyTest {
         assertEquals("主源码里 while(true) 应只有 RealTimeSalaryApp 一处，实际命中 $hits", listOf("com/realtimesalary/ui/RealTimeSalaryApp.kt"), hits)
         val main = V3Sources.kotlin("com/realtimesalary/ui/RealTimeSalaryApp.kt")
         assertEquals("RealTimeSalaryApp.kt 内应恰有 1 处 while (true)", 1, Regex("""while\s*\(\s*true\s*\)""").findAll(main).count())
-        // 出现位置在 113 行。
-        val lineNo = main.lines().indexOfFirst { Regex("""while\s*\(\s*true\s*\)""").containsMatchIn(it) } + 1
-        assertEquals("while (true) 所在行应为 113", 113, lineNo)
+        // 2026-12-19 主人裁决：不再钉住循环所在的行号。行号会随上方代码增减而漂移，一天内改了两次；
+        // 唯一性与个数已由上面两条断言保证。0.3.0 发布时该循环在第 113 行。
         // 测试源码中除本次验收目录 verify/v3 自身外，该模式只以字符串形式出现在既有约束测试里。
         val testRoot = V3Sources.moduleDir.resolve("src/test/java")
         val selfDir = V3Sources.moduleDir.resolve("src/test/java/com/realtimesalary/verify/v3").canonicalFile

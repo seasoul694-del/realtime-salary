@@ -5,16 +5,20 @@ import com.realtimesalary.core.DebugMetricsRecord
 import com.realtimesalary.data.HomeMode
 import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.LedgerCodec
+import com.realtimesalary.data.LedgerGateway
 import com.realtimesalary.data.SalaryDefaults
 import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.domain.EarningUiState
 import com.realtimesalary.domain.InitializationResult
 import com.realtimesalary.domain.OperationResult
 import com.realtimesalary.domain.RateCalculator
+import com.realtimesalary.domain.ScheduleMaterializer
 import com.realtimesalary.domain.SessionController
+import com.realtimesalary.domain.DayClearOutcome
 import com.realtimesalary.domain.TimerState
 import com.realtimesalary.data.SaveOutcome
 import com.realtimesalary.data.SalaryRepository
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.ui.settings.CsvExport
 import com.realtimesalary.ui.settings.CsvShare
 import java.time.LocalDate
@@ -138,6 +142,12 @@ class AppState(
     suspend fun setMultiplier(value: Double): OperationResult = controller.setMultiplier(value)
 
     /**
+     * 清除指定日期的当天数据。走引擎的写操作，与计时共用同一把锁；
+     * 清除规则见 [com.realtimesalary.domain.DayDataCleaner]，对应计划书第 16 节 2026-12-19 第 4 条。
+     */
+    suspend fun clearDays(days: Set<LocalDate>): DayClearOutcome = controller.clearDays(days)
+
+    /**
      * 切换首页当前页并持久化到账本 `homeMode`。
      *
      * 顺序是「先写盘，成功后才更新界面」，依据排期计划书 6.1 第 4 行、8.4 表第 4 行与
@@ -145,29 +155,50 @@ class AppState(
      *
      * 本方法只写 `homeMode` 一个字段，其余字段整份沿用当前账本，因此不产生任何计数数据变更，
      * 符合设计文档 5.5 第 2 条「锁定期间不得修改任何计数数据」。
+     * 写入经 [writeLedger] 与引擎的计时写盘串行，读到的也是锁内的最新账本。
      */
-    suspend fun saveHomeMode(mode: HomeMode): SaveOutcome {
-        val current = controller.ledger.value
-            ?: repository.loadLedger().ledger
-        if (current.homeMode == mode) return SaveOutcome(true)
-        val outcome = repository.saveLedger(current.copy(homeMode = mode))
-        return outcome
+    suspend fun saveHomeMode(mode: HomeMode): SaveOutcome = writeLedger {
+        val current = repository.loadLedger().ledger
+        if (current.homeMode == mode) SaveOutcome(true) else repository.saveLedger(current.copy(homeMode = mode))
     }
 
     /** 取出一次提示文案，用于 4.2 第 10 项的 2 秒轻提示。 */
     fun consumeNotice(): String? = controller.consumeNotice()
 
     /**
-     * 保存薪资设置：写完整设置对象，成功后让引擎重新载入账本。
+     * 保存薪资设置：写完整设置对象，写完让引擎重新同步账本视图。
      *
-     * 引擎在计时中时 [SessionController.initialize] 会提前返回，此时首页显示的标准时薪
-     * 与日目标直接由 [settings] 流折算，改动依然即时可见；进行中会话的金额按 3.5 使用
-     * 分段创建时刻的时薪快照，符合“分段携带时薪快照”的设计。
+     * 2026-12-19 接线 S-3（设计文档 4.2、4.5 样例三）：排期启用时，先用修改前的薪资把当日结算到修改时刻，
+     * 再写入新设置，合并成一次写盘。修改时刻之前的排期金额按旧口径落定，之后按新口径继续。
+     * 新设置不影响金额折算时不结算。写入经 [writeLedger] 与计时写盘串行。
+     *
+     * 引擎在计时中时内存里有进行中的会话，进行中会话的金额按 3.5 使用分段创建时刻的时薪快照，
+     * 符合“分段携带时薪快照”的设计；首页显示的标准时薪与日目标直接由 [settings] 流折算，改动即时可见。
      */
-    suspend fun saveSettings(settings: SalarySettings): SaveOutcome {
-        val outcome = repository.saveSettings(settings)
-        if (outcome.saved) controller.initialize()
-        return outcome
+    suspend fun saveSettings(settings: SalarySettings): SaveOutcome = writeLedger {
+        ScheduleMaterializer.saveSettingsAndSettle(
+            gateway = repository,
+            settings = settings,
+            nowWallMs = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * 在引擎的写锁内执行一次外部写账本，见 [SessionController.writeLedger]。
+     * 切换首页、保存薪资、保存排期、排期结算都走这里，与开始、暂停、结束、心跳串行。
+     */
+    suspend fun <T> writeLedger(block: suspend (LedgerGateway) -> T): T = controller.writeLedger(block)
+
+    /**
+     * 排期的跨日结算与启动补结算，对应设计文档 4.2 的 S-1 与 S-4。
+     *
+     * 把启用日之后、昨日之前缺的每一天按配置补成日记录；没有缺失的日期时不写盘。
+     * 写盘中途失败即停，已写入的部分保留，下一次触发继续（S-5），失败原因经首页提示区显示。
+     * 界面在启动与采样日期变化时各调用一次，排期前台服务在服务重建与跨日时也调用，
+     * 入口不同、函数同一个，幂等且与计时写盘共用引擎的写锁。
+     */
+    suspend fun settleScheduleDays() {
+        controller.settleScheduleDays()
     }
 
     /**
@@ -188,7 +219,7 @@ class AppState(
             activeSessionId = null,
             lastHeartbeatWallMs = System.currentTimeMillis(),
         )
-        val outcome = repository.saveLedger(cleared)
+        val outcome = writeLedger { repository.saveLedger(cleared) }
         if (outcome.saved) controller.initialize()
         return outcome
     }
@@ -214,18 +245,26 @@ class AppState(
     fun debugRecord(): DebugMetricsRecord = com.realtimesalary.core.DebugMetrics.record.value
 
     /**
-     * 当前生效的折算值。设置未通过 3.8 校验时返回 null，界面据此显示 0.00 并引导去薪资设置页。
+     * 当前生效的折算值。设置未通过 3.8 校验时返回 0 值兜底，界面据此显示 0.00 并引导去薪资设置页。
+     *
+     * 2026-12-19 起每日工时跟随排期：按引擎当前采样日的排期窗口折算，
+     * 见 [RateCalculator.validateForDate]。
      */
-    fun displayRates(): RateCalculator.DerivedRates {
-        val settings = settings.value
-        val validation = RateCalculator.validate(settings)
-        return (validation as? RateCalculator.SettingsValidation.Accepted)?.rates
+    fun displayRates(): RateCalculator.DerivedRates =
+        (currentValidation(settings.value) as? RateCalculator.SettingsValidation.Accepted)?.rates
             ?: FALLBACK_RATES
-    }
 
-    /** 设置是否可以开始计时：只需 3.8 校验通过。 */
+    /** 设置是否可以开始计时：按当日生效的工时折算后通过 3.8 校验。 */
     fun canStart(): Boolean =
-        RateCalculator.validate(settings.value) is RateCalculator.SettingsValidation.Accepted
+        currentValidation(settings.value) is RateCalculator.SettingsValidation.Accepted
+
+    /** 按引擎当前采样日与账本里的排期配置折算；采样日取不到时用设备本地今天。 */
+    private fun currentValidation(settings: SalarySettings): RateCalculator.SettingsValidation {
+        val schedule = controller.ledger.value?.schedule ?: WorkSchedule()
+        val today = runCatching { LocalDate.parse(engineState.value.sample.dayKey) }
+            .getOrElse { LocalDate.now() }
+        return RateCalculator.validateForDate(settings, schedule, today)
+    }
 
     /** 释放内部作用域，界面销毁时调用。 */
     fun close() {

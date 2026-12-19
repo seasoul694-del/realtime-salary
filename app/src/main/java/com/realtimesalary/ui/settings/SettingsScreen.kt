@@ -38,16 +38,20 @@ import com.realtimesalary.ui.components.Hairline
 import com.realtimesalary.ui.components.SelectChip
 import com.realtimesalary.ui.components.SettingRow
 import com.realtimesalary.ui.components.TextAction
+import com.realtimesalary.ui.home.HomeFormat
 import com.realtimesalary.ui.theme.AppColors
 import com.realtimesalary.ui.theme.AppType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 设置页，对应计划书 4.5 的五项：
- * 小数位单选、保持屏幕常亮开关、后台通知开关与权限状态、CSV 导出、清除全部数据。
+ * 设置页，对应计划书 4.5 的条目：小数位单选、保持屏幕常亮开关、后台通知开关与权限状态、
+ * 薪资设置入口、排期设置入口、CSV 导出、清除全部数据。
  *
- * 第 6 项是 2026-12-08 变更记录批准的开发者自检入口，仅 debuggable 构建可见，
+ * 2026-12-19 主人裁决（计划书第 16 节）：薪资设置入口从首页右上角的模式胶囊移到本页，
+ * 放在「排期设置」上方，形成「先设薪资、再设排期」的顺序。
+ *
+ * 开发者自检入口是 2026-12-08 变更记录批准的，仅 debuggable 构建可见，
  * 判定走 [AppAccess.isDebuggable]，不依赖 BuildConfig。
  */
 @Composable
@@ -55,6 +59,8 @@ fun SettingsScreen(
     app: AppState,
     onOpenDebug: () -> Unit,
     onOpenScheduleSetup: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onOpenClearDays: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -196,6 +202,17 @@ fun SettingsScreen(
         }
         Hairline()
 
+        // 2026-12-19 主人裁决：薪资设置入口从首页右上角的模式胶囊移到这里，紧挨排期设置，
+        // 形成「先设薪资、再设排期」的顺序，见计划书第 16 节 2026-12-19 第 1 条。
+        SettingRow(
+            title = "薪资设置",
+            description = "薪资模式与金额，当前为${HomeFormat.modeLabel(settings.mode)}",
+            trailing = {
+                TextAction(text = "进入", onClick = onOpenSetup)
+            },
+        )
+        Hairline()
+
         // 2026-12-16 新增：排期设置的固定入口，避免只能经排期首页倍率胶囊进入。
         SettingRow(
             title = "排期设置",
@@ -224,10 +241,21 @@ fun SettingsScreen(
         )
         Hairline()
 
+        // 2026-12-19 主人裁决：按日期清除当天数据，排在「清除全部数据」上方，
+        // 见计划书第 16 节 2026-12-19 第 4 条。
+        SettingRow(
+            title = "清除指定日期数据",
+            description = "选择一个或多个日期，删除当天的排期记录与实时会话记录，此操作不可撤销",
+            trailing = {
+                DangerTextAction(text = "选择日期", onClick = onOpenClearDays)
+            },
+        )
+        Hairline()
+
         // 4.5 第 5 项：清除全部数据，二次确认。
         SettingRow(
             title = "清除全部数据",
-            description = "清空全部会话，并把薪资设置重置为默认值，此操作不可撤销",
+            description = "清空全部会话记录与排期日记录，删除排期配置，并把薪资设置重置为默认值",
             trailing = {
                 DangerTextAction(text = "清除", onClick = { showClearConfirm = true })
             },
@@ -260,7 +288,7 @@ fun SettingsScreen(
     if (showClearConfirm) {
         ConfirmDialog(
             title = "清除全部数据",
-            message = "将清空全部会话记录，并把薪资设置重置为默认值。此操作不可撤销。",
+            message = "将清空全部会话记录与排期日记录，删除排期配置，并把薪资设置重置为默认值，首页回到实时页。此操作不可撤销。",
             confirmText = "清除",
             confirmColor = AppColors.Danger,
             onConfirm = {

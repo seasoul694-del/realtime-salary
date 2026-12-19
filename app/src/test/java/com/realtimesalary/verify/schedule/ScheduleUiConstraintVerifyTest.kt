@@ -165,17 +165,17 @@ class ScheduleUiConstraintVerifyTest {
     }
 
     @Test
-    fun `今日作废入口有二次确认且文案写明金额被删除`() {
-        assertTrue(
-            "二次确认文案必须写明当日已记录的金额将被删除",
-            stringsSchedule.contains("当日已记录的金额将被删除"),
-        )
-        assertTrue(stringsSchedule.contains("schedule_void_dialog_title"))
-        assertTrue(stringsSchedule.contains("schedule_void_confirm"))
-        // 设置页用 ConfirmDialog 弹出二次确认，而不是点一下直接删。
-        assertTrue(scheduleScreenSource.contains("confirmVoid"))
-        assertTrue(scheduleScreenSource.contains("ConfirmDialog"))
-        assertTrue(scheduleScreenSource.contains("schedule_void_dialog_message"))
+    fun `排期设置页不再提供今日作废入口，按日期清除改在设置页并保留二次确认`() {
+        // 2026-12-19 主人裁决（计划书第 16 节 2026-12-19 第 5 条）：排期设置页底部的今日作废入口移除，
+        // 清除指定日期统一放在设置页，入口在「清除全部数据」上方。
+        assertFalse("排期设置页不得再出现今日作废入口", scheduleScreenSource.contains("schedule_void_entry"))
+        assertFalse("今日作废的文案随入口一并移除", stringsSchedule.contains("schedule_void_"))
+        val clearDaysSource = Sources.kotlin("com/realtimesalary/ui/settings/ClearDaysScreen.kt")
+        // 清除入口用 ConfirmDialog 弹出二次确认，而不是点一下直接删。
+        assertTrue(clearDaysSource.contains("ConfirmDialog"))
+        assertTrue(clearDaysSource.contains("此操作不可撤销"))
+        val settingsSource = Sources.kotlin("com/realtimesalary/ui/settings/SettingsScreen.kt")
+        assertTrue(settingsSource.contains("清除指定日期数据"))
     }
 
     @Test

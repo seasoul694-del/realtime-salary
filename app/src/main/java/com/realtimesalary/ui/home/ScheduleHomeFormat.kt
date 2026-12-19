@@ -329,6 +329,11 @@ object ScheduleHomeFormat {
      *
      * @param includePreviousDayTail 见 [ScheduleCalculator.dayBilling] 的同名参数。
      *   启用排期的第一日必须传 false。
+     * @param settledUntilWallMs 当日的结算边界，即已落盘分段的最晚结束时刻，取自
+     *   [com.realtimesalary.domain.ScheduleMaterializer.settledUntilWallMs]；为 null 表示当日没有已结算部分。
+     * @param settledAmount 当日已结算分段的金额之和，未取整。
+     *   两者用于设计文档 4.5 的口径：保存排期或薪资后，修改时刻之前按旧口径落定，之后按新口径继续，
+     *   见 [ScheduleCalculator.lockSettledPart]。
      */
     fun dayBilling(
         nowWallMs: Long,
@@ -338,6 +343,8 @@ object ScheduleHomeFormat {
         voided: Boolean,
         includePreviousDayTail: Boolean,
         zoneId: java.time.ZoneId,
+        settledUntilWallMs: Long? = null,
+        settledAmount: Double = 0.0,
     ): ScheduleCalculator.DayBilling {
         if (voided) {
             // 作废日只需要窗口总时长来画空进度条，金额与已过秒数都为 0。
@@ -361,13 +368,22 @@ object ScheduleHomeFormat {
                 },
             )
         }
-        return ScheduleCalculator.dayBilling(
+        val billing = ScheduleCalculator.dayBilling(
             nowWallMs = nowWallMs,
             schedule = schedule,
             hourlyRate = hourlyRate,
             zoneId = zoneId,
             includePreviousDayTail = includePreviousDayTail,
         )
+        if (settledUntilWallMs == null) return billing
+        val atBoundary = ScheduleCalculator.dayBilling(
+            nowWallMs = settledUntilWallMs,
+            schedule = schedule,
+            hourlyRate = hourlyRate,
+            zoneId = zoneId,
+            includePreviousDayTail = includePreviousDayTail,
+        )
+        return ScheduleCalculator.lockSettledPart(billing, atBoundary, settledAmount)
     }
 
     /**

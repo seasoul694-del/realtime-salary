@@ -103,6 +103,8 @@ fun RecoveryHost(
                     val result = when (option) {
                         RecoveryOption.SETTLE_AT_SUGGESTED -> controller.resolveRecoveryAtSuggested()
                         RecoveryOption.SETTLE_AT_NOW -> controller.resolveRecoveryAtNow()
+                        RecoveryOption.RESUME -> controller.resumeRecoveredPausedSession()
+                        RecoveryOption.END_PAUSED -> controller.endRecoveredPausedSession()
                         RecoveryOption.DISCARD -> controller.discardRecoveredSession()
                     }
                     Log.i(TAG, "恢复处理：选择 $option，结果 $result")
@@ -171,7 +173,8 @@ private fun RecoveryDialog(
             }
             Spacer(modifier = Modifier.height(16.dp))
             decision.options.forEach { option ->
-                if (option == RecoveryOption.SETTLE_AT_SUGGESTED) {
+                // 主操作：运行态的「按建议时间结算」与暂停态的「继续计时」。
+                if (option == RecoveryOption.SETTLE_AT_SUGGESTED || option == RecoveryOption.RESUME) {
                     PrimaryActionButton(
                         text = RecoveryFormat.optionLabel(option),
                         onClick = { onChoose(option) },
@@ -183,7 +186,9 @@ private fun RecoveryDialog(
                         text = RecoveryFormat.optionLabel(option),
                         onClick = { onChoose(option) },
                         modifier = Modifier.fillMaxWidth(),
-                        color = if (option == RecoveryOption.SETTLE_AT_NOW) {
+                        color = if (option == RecoveryOption.SETTLE_AT_NOW ||
+                            option == RecoveryOption.END_PAUSED
+                        ) {
                             AppColors.PurpleLight
                         } else {
                             AppColors.TextSecondary

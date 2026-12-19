@@ -9,10 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 4.3 六项的可测试部分：金额解析、步进范围、假期可见性、折算预览与保存校验。
+ * 4.3 的可测试部分：金额解析、保存字段的保留、折算预览与保存校验。
  *
- * 其中 [previewMatchesManualCaseMt02] 对应计划书 12.2 的 MT-02：
- * 月薪 10000、工时 8、假期 2 时，预览卡显示日工资 506.33、时薪 63.29。
+ * 2026-12-19 主人裁决（计划书第 16 节）：页面去掉「每日工时」与「假期天数」两项，
+ * 因此不再有工时步进与假期可见性的用例。工时只原样保留账本里的值，假期天数保存时恒为 0。
  */
 class SetupDraftTest {
 
@@ -53,15 +53,6 @@ class SetupDraftTest {
     }
 
     @Test
-    fun hoursStepByHalfAndClampToRange() {
-        val draft = SetupDraft.fromSettings(settings(10000.0))
-        assertEquals(8.5, draft.stepHours(0.5).dailyHours, 0.0)
-        assertEquals(7.5, draft.stepHours(-0.5).dailyHours, 0.0)
-        assertEquals(24.0, draft.copy(dailyHours = 24.0).stepHours(0.5).dailyHours, 0.0)
-        assertEquals(0.5, draft.copy(dailyHours = 0.5).stepHours(-0.5).dailyHours, 0.0)
-    }
-
-    @Test
     fun clampHoursSnapsToHalfGrid() {
         assertEquals(0.5, SetupDraft.clampHours(0.0), 0.0)
         assertEquals(24.0, SetupDraft.clampHours(24.9), 0.0)
@@ -71,40 +62,39 @@ class SetupDraftTest {
     }
 
     @Test
-    fun holidayStepsByOneAndClamps() {
-        val draft = SetupDraft.fromSettings(settings(10000.0, holidayDays = 0))
-        assertEquals(0, draft.stepHoliday(-1).holidayDays)
-        assertEquals(1, draft.stepHoliday(1).holidayDays)
-        assertEquals(21, draft.copy(holidayDays = 21).stepHoliday(1).holidayDays)
-        assertEquals(21, SetupDraft.MAX_HOLIDAY_DAYS)
-        assertEquals(0, SetupDraft.MIN_HOLIDAY_DAYS)
-    }
-
-    @Test
-    fun holidayRowOnlyVisibleForMonthlyAndYearly() {
-        assertTrue(SetupDraft.fromSettings(settings(10000.0, PayMode.MONTHLY)).holidayVisible)
-        assertTrue(SetupDraft.fromSettings(settings(10000.0, PayMode.YEARLY)).holidayVisible)
-        assertFalse(SetupDraft.fromSettings(settings(10000.0, PayMode.HOURLY)).holidayVisible)
-        assertFalse(SetupDraft.fromSettings(settings(10000.0, PayMode.DAILY)).holidayVisible)
-    }
-
-    @Test
-    fun previewMatchesManualCaseMt02() {
-        val preview = SetupDraft.fromSettings(settings(10000.0, holidayDays = 2)).preview()
-        assertTrue(preview.canSave)
-        assertNull(preview.errorText)
-        assertNull(preview.holidayHint)
-        assertEquals("¥506.33", preview.dailyWageText)
-        assertEquals("¥63.29", preview.hourlyText)
-        assertEquals("¥0.0176", preview.perSecondText)
-        assertEquals("2 位（自适应）", preview.decimalsText)
-    }
-
-    @Test
     fun previewWithoutHolidayUsesRawPayDays() {
         val preview = SetupDraft.fromSettings(settings(10000.0)).preview()
         assertEquals("¥459.77", preview.dailyWageText)
         assertEquals("¥57.47", preview.hourlyText)
+    }
+
+    @Test
+    fun legacyHolidayDaysNoLongerAffectPreviewOrSaving() {
+        // 旧账本里存过假期天数 2：进入草稿后不再参与折算，保存时归 0。
+        val draft = SetupDraft.fromSettings(settings(10000.0, holidayDays = 2))
+        val preview = draft.preview()
+
+        assertTrue(preview.canSave)
+        assertNull(preview.errorText)
+        assertEquals("¥459.77", preview.dailyWageText)
+        assertEquals("¥57.47", preview.hourlyText)
+        assertEquals("¥0.0160", preview.perSecondText)
+        assertEquals("2 位（自适应）", preview.decimalsText)
+        assertEquals(0, draft.toSettings().holidayDays)
+        assertEquals(0, draft.withMode(PayMode.YEARLY).toSettings().holidayDays)
+    }
+
+    @Test
+    fun previewUsesGivenDailyHours() {
+        // 页面传跟随排期后的当日工时 4 小时：预览卡按 4 小时折算，时薪等于日工资 ÷ 4。
+        val draft = SetupDraft.fromSettings(settings(10000.0))
+        val preview = draft.preview(dailyHours = 4.0)
+
+        assertEquals("¥459.77", preview.dailyWageText)
+        assertEquals("¥114.94", preview.hourlyText)
+        assertEquals("¥0.0319", preview.perSecondText)
+        // 只影响预览，不写回草稿。
+        assertEquals(8.0, draft.toSettings().dailyHours, 0.0)
     }
 
     @Test
@@ -121,30 +111,10 @@ class SetupDraftTest {
 
     @Test
     fun previewShowsFixedDecimalsWhenOverridden() {
-        val preview = SetupDraft.fromSettings(settings(10000.0, holidayDays = 2, decimals = 3)).preview()
+        val preview = SetupDraft.fromSettings(settings(10000.0, decimals = 3)).preview()
         assertEquals("3 位（固定）", preview.decimalsText)
-        assertEquals("¥63.291", preview.hourlyText)
-        assertEquals("¥0.0176", preview.perSecondText)
-    }
-
-    @Test
-    fun switchingAwayFromMonthlyClearsHiddenHolidayDays() {
-        val monthly = SetupDraft.fromSettings(settings(10000.0, holidayDays = 21))
-        assertEquals(21, monthly.holidayDays)
-        val hourly = monthly.withMode(PayMode.HOURLY)
-        assertEquals(0, hourly.holidayDays)
-        assertFalse(hourly.holidayVisible)
-        assertNull(hourly.preview().holidayHint)
-    }
-
-    @Test
-    fun previewShowsHolidayLimitHint() {
-        val atLimit = SetupDraft.fromSettings(settings(10000.0, holidayDays = 21)).preview()
-        assertEquals("假期天数已达上限", atLimit.holidayHint)
-        assertTrue(atLimit.canSave)
-
-        val belowLimit = SetupDraft.fromSettings(settings(10000.0, holidayDays = 20)).preview()
-        assertNull(belowLimit.holidayHint)
+        assertEquals("¥57.471", preview.hourlyText)
+        assertEquals("¥0.0160", preview.perSecondText)
     }
 
     @Test
@@ -159,7 +129,7 @@ class SetupDraftTest {
         val draft = SetupDraft.fromSettings(
             settings(
                 10000.0,
-                holidayDays = 2,
+                dailyHours = 6.0,
                 decimals = 4,
                 keepScreenOn = false,
                 backgroundNotification = false,
@@ -168,8 +138,8 @@ class SetupDraftTest {
         val result = draft.toSettings()
         assertEquals(PayMode.MONTHLY, result.mode)
         assertEquals(10000.0, result.amount, 0.0)
-        assertEquals(8.0, result.dailyHours, 0.0)
-        assertEquals(2, result.holidayDays)
+        // 工时不再有编辑入口，账本里保存的值原样保留。
+        assertEquals(6.0, result.dailyHours, 0.0)
         assertEquals(21.75, result.payDaysPerMonth, 0.0)
         assertEquals(4, result.decimals)
         assertFalse(result.keepScreenOn)

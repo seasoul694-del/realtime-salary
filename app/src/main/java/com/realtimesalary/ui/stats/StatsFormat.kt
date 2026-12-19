@@ -220,6 +220,10 @@ object StatsFormat {
      *
      * @param hourlyRate 排期时薪 H_eff，取自 [ScheduleCalculator.ratesOrNull]。
      * @param voided 今日是否已被今日作废，由 [ScheduleHomeFormat.isVoided] 判定。
+     * @param settledUntilWallMs 今日的结算边界，取自
+     *   [com.realtimesalary.domain.ScheduleMaterializer.settledUntilWallMs]；为 null 表示今日没有已结算部分。
+     * @param settledAmount 今日已结算分段的金额之和，未取整。保存排期或薪资之后，今日金额等于
+     *   已结算部分加上边界之后的实时部分，见 [ScheduleCalculator.lockSettledPart]。
      */
     fun liveScheduleAmount(
         nowWallMs: Long,
@@ -228,6 +232,8 @@ object StatsFormat {
         hourlyRate: Double?,
         voided: Boolean,
         zoneId: ZoneId,
+        settledUntilWallMs: Long? = null,
+        settledAmount: Double = 0.0,
     ): Double? {
         if (!schedule.enabled) return null
         if (hourlyRate == null || !hourlyRate.isFinite() || hourlyRate <= 0.0) return null
@@ -235,16 +241,26 @@ object StatsFormat {
         val enabledFrom = parseDayKey(schedule.enabledFromDayKey)
         if (enabledFrom != null && today.isBefore(enabledFrom)) return null
         if (voided) return 0.0
-        return ScheduleCalculator.dayBilling(
+        val includeTail = ScheduleHomeFormat.includesPreviousDayTail(
+            today = today,
+            enabledFromDayKey = schedule.enabledFromDayKey,
+        )
+        val billing = ScheduleCalculator.dayBilling(
             nowWallMs = nowWallMs,
             schedule = schedule,
             hourlyRate = hourlyRate,
             zoneId = zoneId,
-            includePreviousDayTail = ScheduleHomeFormat.includesPreviousDayTail(
-                today = today,
-                enabledFromDayKey = schedule.enabledFromDayKey,
-            ),
-        ).amount
+            includePreviousDayTail = includeTail,
+        )
+        if (settledUntilWallMs == null) return billing.amount
+        val atBoundary = ScheduleCalculator.dayBilling(
+            nowWallMs = settledUntilWallMs,
+            schedule = schedule,
+            hourlyRate = hourlyRate,
+            zoneId = zoneId,
+            includePreviousDayTail = includeTail,
+        )
+        return ScheduleCalculator.lockSettledPart(billing, atBoundary, settledAmount).amount
     }
 
     /**

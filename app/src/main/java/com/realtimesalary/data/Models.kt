@@ -245,6 +245,11 @@ object ScheduleRules {
  * @property homeMode 首页当前展示哪一页，默认实时页，见排期计划书 5.3 与 6.1。
  * @property schedule 排期配置，默认空排期且未启用，见排期计划书 5.3。
  * @property scheduleDays 排期模式的日记录，默认空列表，见排期计划书 5.3。
+ * @property multiplier 实时页上次选中的倍率，取值 1.0、1.5、2.0、3.0，默认 1.0，旧账本可直接解析。
+ *   2026-12-19 主人裁决「倍率记住上次选择」：此前倍率只在引擎内存里，结束计时与进程重启后都回到 1.0。
+ * @property activeSessionPaused 进行中的会话当前是否处于暂停态。默认 false，旧账本可直接解析。
+ *   2026-12-20 主人裁决：暂停状态下进程被杀时，恢复对话框要区分暂停态，不把暂停期间的时长计成工时。
+ *   为 false 表示会话在计时中被关闭（运行态），为 true 表示在暂停中被关闭。
  */
 @Serializable
 data class Ledger(
@@ -256,4 +261,6 @@ data class Ledger(
     val homeMode: HomeMode = HomeMode.REALTIME,
     val schedule: WorkSchedule = WorkSchedule(),
     val scheduleDays: List<ScheduleDayRecord> = emptyList(),
+    val multiplier: Double = 1.0,
+    val activeSessionPaused: Boolean = false,
 )

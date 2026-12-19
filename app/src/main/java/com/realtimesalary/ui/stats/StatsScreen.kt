@@ -45,6 +45,7 @@ import com.realtimesalary.data.SalaryDefaults
 import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.domain.ScheduleCalculator
+import com.realtimesalary.domain.ScheduleMaterializer
 import com.realtimesalary.domain.StatsAggregator
 import com.realtimesalary.ui.AppState
 import com.realtimesalary.ui.components.Hairline
@@ -56,6 +57,7 @@ import com.realtimesalary.ui.theme.AppType
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 
 /**
  * 统计页，对应计划书 4.4 的八项与 8.1、8.2、8.3。
@@ -88,7 +90,12 @@ fun StatsScreen(app: AppState) {
         rates?.decimals ?: MoneyFormat.MIN_DECIMALS
     }
     val zoneId = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now() }
+    // 今天跟引擎的采样日走：停在统计页跨过零点时，今天随之变成新的一天（2026-12-19）。
+    // 只订阅日期键，日期不变时不触发重组。
+    val dayKey by app.structure
+        .map { it.dayKey }
+        .collectAsState(initial = app.structure.value.dayKey)
+    val today = remember(dayKey) { app.structure.value.today }
     var year by rememberSaveable { mutableIntStateOf(today.year) }
     var month by rememberSaveable { mutableIntStateOf(today.monthValue) }
     var expandedDayKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,6 +142,10 @@ fun StatsScreen(app: AppState) {
     val settledTodayAmount = remember(scheduleDays, today) {
         StatsFormat.settledScheduleAmount(scheduleDays, today)
     }
+    // 今日的结算边界：保存过排期或薪资后，今日金额 = 已结算部分 + 边界之后的实时部分（设计文档 4.5）。
+    val settledUntilWallMs = remember(scheduleDays, voided) {
+        if (voided) null else ScheduleMaterializer.settledUntilWallMs(scheduleDays, today)
+    }
     // 今日不在当前查看的月份里、排期未启用或今日早于启用日时 liveHourlyRate 为 null，
     // 既不取实时金额也不替换已落盘金额，于是本月合计退化为基准聚合的合计，行为与 v0.1.0 一致。
     val baseTodayAmount = todayDay?.amount ?: 0.0
@@ -150,6 +161,7 @@ fun StatsScreen(app: AppState) {
         voided,
         baseTodayAmount,
         settledTodayAmount,
+        settledUntilWallMs,
         zoneId,
         wallClock,
     ) {
@@ -161,6 +173,8 @@ fun StatsScreen(app: AppState) {
                 hourlyRate = liveHourlyRate,
                 voided = voided,
                 zoneId = zoneId,
+                settledUntilWallMs = settledUntilWallMs,
+                settledAmount = settledTodayAmount,
             )
             StatsFormat.todayDisplayAmount(baseTodayAmount, settledTodayAmount, live)
         }

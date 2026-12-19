@@ -55,13 +55,16 @@ import com.realtimesalary.ui.home.ScheduleLock
 import com.realtimesalary.ui.home.HomeScreen
 import com.realtimesalary.ui.schedule.LedgerScheduleActions
 import com.realtimesalary.ui.schedule.ScheduleScreen
+import com.realtimesalary.ui.settings.ClearDaysScreen
 import com.realtimesalary.ui.settings.SettingsScreen
 import com.realtimesalary.ui.setup.SetupScreen
 import com.realtimesalary.ui.stats.StatsScreen
 import com.realtimesalary.ui.theme.AppColors
 import com.realtimesalary.ui.theme.AppType
+import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** 底部导航的三个入口，对应 4.1 的信息架构。不因排期模式改为四个，依据裁决 E-3。 */
@@ -71,7 +74,7 @@ private val TABS: List<String> = listOf("首页", "统计", "设置")
  * 应用根组合，负责五件事：
  * - 启动时调用一次 [AppState.initialize]；
  * - 在 RESUMED 期间每秒调用 [SessionController.tick] 并刷新墙钟，回到前台立即重算一次（9.3、NFR-01）；
- * - 底部导航三个入口与薪资设置页、排期设置页、自检页的压栈；
+ * - 底部导航三个入口与薪资设置页、排期设置页、清除指定日期页、自检页的压栈；
  * - 「首页」在两页之间的切换与切换锁定，对应排期计划书 6.1、6.2 与设计文档 5.1 至 5.5；
  * - 按设置应用窗口标志 [android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON]（FR-09）。
  *
@@ -90,6 +93,7 @@ fun RealTimeSalaryApp(app: AppState) {
     var showSetup by rememberSaveable { mutableStateOf(false) }
     var showDebug by rememberSaveable { mutableStateOf(false) }
     var showScheduleSetup by rememberSaveable { mutableStateOf(false) }
+    var showClearDays by rememberSaveable { mutableStateOf(false) }
     var switchHint by remember { mutableStateOf<String?>(null) }
     var lockDialog by remember { mutableStateOf<LockDialogContent?>(null) }
     var switching by remember { mutableStateOf(false) }
@@ -119,6 +123,14 @@ fun RealTimeSalaryApp(app: AppState) {
     LaunchedEffect(settings.keepScreenOn) {
         WindowFlags.setKeepScreenOn(context, settings.keepScreenOn)
     }
+    // 排期的跨日结算与启动补结算（设计文档 4.2 的 S-1、S-4）：首次组合时跑一次，
+    // 之后采样日期每变化一次跑一次。回到前台或跨过零点时 dayKey 变化，这里随之触发。
+    val structureDayKey by app.structure
+        .map { it.dayKey }
+        .collectAsState(initial = app.structure.value.dayKey)
+    LaunchedEffect(structureDayKey) {
+        app.settleScheduleDays()
+    }
     LaunchedEffect(switchHint) {
         if (switchHint != null) {
             delay(2_000L)
@@ -129,6 +141,7 @@ fun RealTimeSalaryApp(app: AppState) {
     BackHandler(enabled = showSetup) { showSetup = false }
     BackHandler(enabled = showDebug) { showDebug = false }
     BackHandler(enabled = showScheduleSetup) { showScheduleSetup = false }
+    BackHandler(enabled = showClearDays) { showClearDays = false }
 
     /**
      * 点击底栏「首页」：在实时页与排期页之间切换。
@@ -141,12 +154,18 @@ fun RealTimeSalaryApp(app: AppState) {
     fun onHomeTabClick() {
         if (switching) return
         val target = if (homeMode == HomeMode.REALTIME) HomeMode.SCHEDULE else HomeMode.REALTIME
+        val nowWallMs = System.currentTimeMillis()
         val decision = ScheduleLock.decide(
             target = target,
             // 判定唯一来源是 ScheduleCalculator.position，界面不各写一套。
-            position = ScheduleCalculator.position(System.currentTimeMillis(), schedule),
+            position = ScheduleCalculator.position(nowWallMs, schedule),
             realtimeSessionActive = app.engineState.value.timerState != TimerState.IDLE,
             schedule = schedule,
+            // 2026-12-19 主人裁决：当天已清除时排期不再计数，工作段内也允许切到实时页。
+            todayVoided = ScheduleHomeFormat.isVoided(
+                records = ledger?.scheduleDays ?: emptyList(),
+                day = Instant.ofEpochMilli(nowWallMs).atZone(ZoneId.systemDefault()).toLocalDate(),
+            ),
         )
         when (decision) {
             is ScheduleLock.Decision.Allow -> {
@@ -181,6 +200,10 @@ fun RealTimeSalaryApp(app: AppState) {
                 app = app,
                 actions = scheduleActions,
                 onBack = { showScheduleSetup = false },
+            )
+            showClearDays -> ClearDaysScreen(
+                app = app,
+                onBack = { showClearDays = false },
             )
 
             else -> Scaffold(
@@ -225,6 +248,8 @@ fun RealTimeSalaryApp(app: AppState) {
                             app = app,
                             onOpenDebug = { showDebug = true },
                             onOpenScheduleSetup = { showScheduleSetup = true },
+                            onOpenSetup = { showSetup = true },
+                            onOpenClearDays = { showClearDays = true },
                         )
                     }
                     // 切换失败或写盘失败的轻提示，2 秒后自动消失，沿用 4.2 第 10 项的提示区口径。

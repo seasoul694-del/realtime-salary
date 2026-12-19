@@ -2,10 +2,13 @@ package com.realtimesalary.service
 
 import com.realtimesalary.data.PayMode
 import com.realtimesalary.data.SalarySettings
+import com.realtimesalary.data.ScheduleWindow
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.EarningSample
 import com.realtimesalary.domain.EarningUiState
 import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.domain.TimerState
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +59,23 @@ class NotificationContentTest {
         )
         assertTrue("暂停态必须让通知标题改为「已暂停」", fields.paused)
         assertEquals("00:01:01", fields.clockText)
+    }
+
+    @Test
+    fun hourlyRateFollowsScheduleHoursOfThatDate() {
+        // 2026-12-19 主人裁决：实时页的每日工时跟随排期。月薪 10000、排期每天 4 小时时，
+        // 通知里的时薪按 D ÷ 4 折算，不再按账本工时 8 小时。
+        val monthly = defaultSettings.copy(mode = PayMode.MONTHLY, amount = 10000.0)
+        val schedule = WorkSchedule(
+            windows = listOf(ScheduleWindow(540, 780, 1.0)),
+            enabled = true,
+            enabledFromDayKey = "2026-12-01",
+        )
+        val engineState = state(timerState = TimerState.RUNNING, elapsedMs = 0L)
+
+        val fields = NotificationContent.fields(engineState, monthly, schedule, LocalDate.of(2026, 12, 18))
+
+        assertEquals("时薪必须按当日排期窗口折算", "¥114.94", fields.hourlyText)
     }
 
     @Test

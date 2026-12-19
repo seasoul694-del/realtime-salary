@@ -3,9 +3,12 @@ package com.realtimesalary.domain
 import com.realtimesalary.core.MoneyFormat
 import com.realtimesalary.data.PayMode
 import com.realtimesalary.data.SalarySettings
+import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.Segment
+import com.realtimesalary.data.WorkSchedule
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
@@ -71,6 +74,52 @@ object RateCalculator {
     /** 3.3 节：p′ = max(p − x, 1)，x 为负时先归 0。 */
     fun effectivePayDays(payDaysPerMonth: Double, holidayDays: Int): Double =
         maxOf(payDaysPerMonth - holidayDays.coerceAtLeast(0), 1.0)
+
+    /**
+     * 实时模式在 [date] 生效的每日工时 h。
+     *
+     * 2026-12-19 主人裁决「实时页的每日工时跟随排期」（计划书第 16 节），取值顺序：
+     * 1. 排期已启用且 [date] 当日有工作段：取当日窗口总时长，工作日与周末各按各的那一套，
+     *    判定入口是 [ScheduleRules.windowsFor]。
+     * 2. 排期已启用但当日不工作（周末单独设置且 0 段）：取工作日那套的窗口总时长。
+     * 3. 其余情形取 [SalarySettings.dailyHours]，即账本里保存的值，新装默认 8。
+     *
+     * 返回值只用于折算，不写回 [SalarySettings]；薪资设置页已没有每日工时的编辑入口。
+     */
+    fun effectiveDailyHours(
+        settings: SalarySettings,
+        schedule: WorkSchedule,
+        date: LocalDate = LocalDate.now(),
+    ): Double {
+        if (!schedule.enabled) return settings.dailyHours
+        val ownMinutes = ScheduleRules.windowsFor(schedule, date).sumOf { it.durationMinutes }
+        if (ownMinutes > 0) return ownMinutes / 60.0
+        val weekdayMinutes = schedule.windows.sumOf { it.durationMinutes }
+        if (weekdayMinutes > 0) return weekdayMinutes / 60.0
+        return settings.dailyHours
+    }
+
+    /**
+     * 按 [date] 生效的每日工时折算的校验结果，规则与 [validate] 完全相同，
+     * 只是把每日工时换成 [effectiveDailyHours]。
+     *
+     * 实时页的读数、实时会话新分段的时薪快照、薪资设置页预览与实时通知都走本入口。
+     * 月薪、年薪、日薪三种模式下得到的时薪与排期页的排期时薪 H_eff 是同一个数。
+     */
+    fun validateForDate(
+        settings: SalarySettings,
+        schedule: WorkSchedule,
+        date: LocalDate = LocalDate.now(),
+    ): SettingsValidation =
+        validate(settings.copy(dailyHours = effectiveDailyHours(settings, schedule, date)))
+
+    /**
+     * 两份设置的差异是否影响金额折算：薪资模式、金额、每日工时、假期天数、月计薪天数。
+     * 只改小数位、屏幕常亮、后台通知时返回 false，保存这类设置不需要先做排期结算。
+     */
+    fun affectsRates(a: SalarySettings, b: SalarySettings): Boolean =
+        a.mode != b.mode || a.amount != b.amount || a.dailyHours != b.dailyHours ||
+            a.holidayDays != b.holidayDays || a.payDaysPerMonth != b.payDaysPerMonth
 
     /**
      * 解析并校验设置，同时算出 p′、D、H、d。

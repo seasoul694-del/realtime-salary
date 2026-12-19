@@ -155,10 +155,11 @@ class ScheduleLockVerifyTest {
     fun `锁定判定不修改任何计数数据`() {
         // 判定函数既不接收账本，也无从写入。这里再从两个角度固定该事实：
         // 一是入参里没有账本类型，二是判定前后账本快照完全相等。
+        // 2026-12-19 主人裁决：新增第五个入参 todayVoided（布尔值，当天是否已清除），入参里仍然没有账本。
         val decideMethod = ScheduleLock::class.java.methods.first { it.name == "decide" }
         assertEquals(
-            "decide 只应有四个入参：目标页、位置、实时会话是否存在、排期配置",
-            4,
+            "decide 只应有五个入参：目标页、位置、实时会话是否存在、排期配置、当天是否已清除",
+            5,
             decideMethod.parameterTypes.size,
         )
         for (type in decideMethod.parameterTypes) {

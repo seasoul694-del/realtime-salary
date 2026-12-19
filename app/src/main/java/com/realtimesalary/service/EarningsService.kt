@@ -23,11 +23,15 @@ import com.realtimesalary.R
 import com.realtimesalary.data.HomeMode
 import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.SalaryRepository
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.EarningUiState
 import com.realtimesalary.domain.OperationResult
 import com.realtimesalary.domain.ScheduleCalculator
 import com.realtimesalary.domain.SessionController
 import com.realtimesalary.domain.TimerState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,6 +113,9 @@ class EarningsService : Service() {
      * 不参与任何计费，排期金额一律由墙钟一次算出。
      */
     private var activeMode: HomeMode? = null
+
+    /** 上次做排期结算检查时的本地日期；null 表示服务重建后还没有检查过。 */
+    private var settleCheckDay: LocalDate? = null
 
     /** 5.3：屏幕亮/灭切换刷新频率。两个广播只能在运行时注册，清单里声明无效。 */
     private val screenReceiver = object : BroadcastReceiver() {
@@ -237,7 +244,23 @@ class EarningsService : Service() {
     private fun refreshNow() {
         if (stopping) return
         val ledger = repository.ledger.value
-        if (ledger != null && NotificationContent.shouldRunScheduleService(ledger, System.currentTimeMillis())) {
+        // 进程被系统按 START_STICKY 重新拉起时没有界面，账本还没载入、引擎也没初始化。
+        // 先载入账本并初始化引擎，再回来判定模式；否则会被当成「引擎空闲」立即自停，
+        // 排期通知与后台的跨日结算都要等用户下次打开应用才恢复（2026-12-19 修复）。
+        if (ledger == null) {
+            scope.launch {
+                try {
+                    controller.initialize()
+                } catch (error: RuntimeException) {
+                    Log.w(TAG, "账本载入失败，前台服务无法判定模式，停止自身", error)
+                    stopForegroundAndSelf("账本载入失败")
+                    return@launch
+                }
+                refreshNow()
+            }
+            return
+        }
+        if (NotificationContent.shouldRunScheduleService(ledger, System.currentTimeMillis())) {
             refreshSchedule(ledger)
             return
         }
@@ -260,6 +283,9 @@ class EarningsService : Service() {
      */
     private fun refreshSchedule(ledger: Ledger) {
         val nowWallMs = System.currentTimeMillis()
+        // 排期的跨日结算与启动补结算（S-1、S-4）：服务可能在没有界面时运行或被系统重新拉起，
+        // 这里是它在后台的入口，与界面侧入口是同一个函数。
+        settleScheduleIfDayChanged(ledger, nowWallMs)
         val fields = NotificationContent.scheduleFields(ledger, nowWallMs)
         if (fields == null) {
             // 薪资设置通不过校验或窗口总时长为 0，算不出排期时薪，不显示排期通知。
@@ -279,6 +305,21 @@ class EarningsService : Service() {
         // 排期模式没有「暂停」这个概念，循环常驻，间隔只由屏幕状态与通知可见性决定。
         ensureRefreshLoop()
         if (canPost) post(schedulePayload(fields))
+    }
+
+    /**
+     * 排期的跨日结算与启动补结算（设计文档 4.2 的 S-1、S-4）在服务侧的入口。
+     *
+     * 服务重建后的第一次刷新补结算缺失的历史日：进程可能在没有界面时被系统拉起，界面侧的入口不会跑。
+     * 之后本地日期每变化一次（墙钟跨过 23:59，或休眠后一次跨过多日），把前一日结算成日记录并补齐
+     * 中间日期。排期未启用时什么都不做。结算与计时写盘共用引擎的写锁，失败原因经首页提示区显示。
+     */
+    private fun settleScheduleIfDayChanged(ledger: Ledger, nowWallMs: Long) {
+        val today = Instant.ofEpochMilli(nowWallMs).atZone(ZoneId.systemDefault()).toLocalDate()
+        if (settleCheckDay == today) return
+        settleCheckDay = today
+        if (!ledger.schedule.enabled) return
+        scope.launch { controller.settleScheduleDays() }
     }
 
     /** 实时模式的刷新，行为与 v0.1.0 逐行一致。 */
@@ -385,7 +426,13 @@ class EarningsService : Service() {
 
     /** 5.3 的通知文案：标题「今日已赚 ¥金额」，正文「本次 HH:MM:SS，时薪 ¥金额，倍率 m」。 */
     private fun realtimePayload(state: EarningUiState, paused: Boolean): NotificationPayload {
-        val fields = NotificationContent.fields(state, repository.ledger.value?.settings)
+        val ledger = repository.ledger.value
+        // 2026-12-19：实时页的每日工时跟随排期，时薪按账本里的排期配置折算。
+        val fields = NotificationContent.fields(
+            state,
+            ledger?.settings,
+            ledger?.schedule ?: WorkSchedule(),
+        )
         val title = if (paused) {
             getString(R.string.notif_title_paused)
         } else {

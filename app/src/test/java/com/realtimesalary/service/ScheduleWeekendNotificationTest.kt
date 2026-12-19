@@ -400,9 +400,12 @@ class ScheduleWeekendNotificationTest {
     }
 
     @Test
-    fun `锁定判定仍只有四个入参且不含账本`() {
+    fun `锁定判定只有五个入参且不含账本`() {
+        // 2026-12-19 主人裁决：当天已清除时允许切到实时页，为此新增第五个入参 todayVoided。
+        // 它是一个布尔值而不是账本，判定仍然是纯函数，不读取也不修改任何计数数据。
         val decideMethod = ScheduleLock::class.java.methods.first { it.name == "decide" }
-        assertEquals(4, decideMethod.parameterTypes.size)
+        assertEquals(5, decideMethod.parameterTypes.size)
+        assertTrue(decideMethod.parameterTypes.none { it == Ledger::class.java })
     }
 
     @Test

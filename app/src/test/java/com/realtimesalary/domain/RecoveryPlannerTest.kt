@@ -25,6 +25,7 @@ class RecoveryPlannerTest {
         observedAtWallMs: Long = observedAt,
         suggestedEndWallMs: Long? = heartbeat,
         recordedElapsedMs: Long = 5_400_000L,
+        paused: Boolean = false,
     ): RecoveryInfo = RecoveryInfo(
         sessionId = "session-1",
         dayKey = "2026-12-08",
@@ -33,6 +34,7 @@ class RecoveryPlannerTest {
         lastHeartbeatWallMs = lastHeartbeatWallMs,
         suggestedEndWallMs = suggestedEndWallMs,
         observedAtWallMs = observedAtWallMs,
+        paused = paused,
     )
 
     @Test
@@ -148,6 +150,44 @@ class RecoveryPlannerTest {
 
         assertEquals(observedAt, RecoveryPlanner.endWallMsFor(decision, RecoveryOption.SETTLE_AT_NOW))
         assertEquals(2, decision.options.size)
+    }
+
+    @Test
+    fun `暂停态被关闭时固定提供继续计时 结束本次 丢弃三项`() {
+        // 2026-12-20：暂停态恢复不再按心跳状态分岔，也不提供会把暂停期间计成工时的「改为现在」。
+        val decision = RecoveryPlanner.decide(recovery(paused = true))
+
+        assertTrue(decision.paused)
+        assertFalse(decision.allowsSuggested)
+        assertEquals(
+            listOf(
+                RecoveryOption.RESUME,
+                RecoveryOption.END_PAUSED,
+                RecoveryOption.DISCARD,
+            ),
+            decision.options,
+        )
+        assertEquals(heartbeat, RecoveryPlanner.endWallMsFor(decision, RecoveryOption.END_PAUSED))
+        assertNull(RecoveryPlanner.endWallMsFor(decision, RecoveryOption.RESUME))
+    }
+
+    @Test
+    fun `暂停态下心跳异常也提供同样三项`() {
+        val future = observedAt + 3_600_000L
+        val decision = RecoveryPlanner.decide(
+            recovery(lastHeartbeatWallMs = future, suggestedEndWallMs = null, paused = true),
+        )
+
+        assertEquals(HeartbeatStatus.IN_FUTURE, decision.status)
+        assertEquals(
+            listOf(RecoveryOption.RESUME, RecoveryOption.END_PAUSED, RecoveryOption.DISCARD),
+            decision.options,
+        )
+    }
+
+    @Test
+    fun `非暂停态的决策 paused 标记为 false`() {
+        assertFalse(RecoveryPlanner.decide(recovery()).paused)
     }
 
     @Test

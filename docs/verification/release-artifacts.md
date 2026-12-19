@@ -2,6 +2,41 @@
 
 本页记录各版本 APK 的构建命令、产物字节数与签名校验结果。README 只保留最新版本摘要。
 
+## 0.4.0
+
+2026-12-20 实测。本机无 adb 与模拟器，未在真机上安装 0.4.0 的 APK，真机项未验证。
+
+```powershell
+$env:JAVA_HOME='E:\project\java\jdk17'
+$env:ANDROID_HOME='E:\dsh-android'
+$env:ANDROID_SDK_ROOT='E:\dsh-android'
+& 'E:\dsh-gradle\gradle-9.6.0\bin\gradle.bat' --no-daemon --offline -PbuildDirSuffix=release4 --rerun-tasks :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+输出尾部为 `BUILD SUCCESSFUL in 2m 53s` 与 `93 actionable tasks: 93 executed`，退出码 0。构建目录为 `app/build-release4/`，下文 APK 路径均相对于该目录。
+
+| 项目 | release | debug |
+| --- | --- | --- |
+| 路径 | `outputs/apk/release/app-release.apk` | `outputs/apk/debug/app-debug.apk` |
+| 字节数 | 1,607,856 | 14,164,657 |
+| 体积 | 约 1.53 MiB | 约 13.51 MiB |
+| SHA-256 | `9F893E79E90615E8C6ADAA2FF54DDE31D2CC97AB891EAE8EE91B78086112B730` | `895AD5A312E0D52F88B5D580B273A8C2674B4367E5E5D48010BAE81C021CD9B6` |
+| 包名 | `com.realtimesalary` | `com.realtimesalary.debug` |
+| versionName 与 versionCode | 0.4.0 与 4 | 0.4.0 与 4 |
+| minSdk 与 targetSdk | 26 与 37 | 26 与 37 |
+| 入口 Activity | `com.realtimesalary.MainActivity` | `com.realtimesalary.MainActivity` |
+| 签名证书 SHA-256 | `d7feb23ec88d8aeddc9efa8a334a803bfab6b3b873315269e42cc2141bf44339` | `cce9232fefb9c8244fc21cc39d27a7d3688b9dfd5040d391179e2bc9f253dd5b` |
+
+校验命令与结果。
+
+- `apksigner.bat verify --verbose --print-certs` 对 release 输出 `Verifies`，退出码 0，仅启用 v2 方案（v1、v3、v3.1、v4 均为 false）。签名证书 DN 为 `CN=RealTimeSalary, OU=SideLoad, O=RealTimeSalary, L=Shanghai, ST=Shanghai, C=CN`，密钥算法 RSA 4096 位，证书 SHA-256 与 0.3.0 证书相同。
+- `apksigner.bat verify --verbose --print-certs` 对 debug 输出 `Verifies`，退出码 0，仅启用 v2 方案，证书 DN 为 `C=US, O=Android, CN=Android Debug`。
+- `aapt2 dump badging` 对 release 输出 `package: name='com.realtimesalary' versionCode='4' versionName='0.4.0'`、`minSdkVersion:'26'`、`targetSdkVersion:'37'`、`launchable-activity: name='com.realtimesalary.MainActivity'`；对 debug 输出 `package: name='com.realtimesalary.debug' versionCode='4' versionName='0.4.0'`。
+- `keytool -list -v` 读取 `.signing/realtimesalary-release.jks`，证书 SHA-256 为 `D7:FE:B2:3E:C8:8D:8A:ED:DC:9E:FA:8A:33:4A:80:3B:FA:B6:B3:B8:73:31:52:69:E4:2C:C2:14:1B:F4:43:39`，与本次 release APK 的签名证书逐位相同。
+- `aapt2 dump resources` 显示正式包内含 `string/schedule_*` 资源 53 条，与 `app/src/main/res/values/strings_schedule.xml` 的 53 个键数量一致，可作为排期相关界面文案已打进正式包的证据。
+- `zipalign -c -v 4` 对两个 APK 均输出 `Verification successful`，退出码 0，4 字节对齐通过。
+- 全量单测 73 个套件 972 例，0 失败、0 错误、0 跳过，退出码 0；其中独立验收 `verify/v4` 7 个套件 125 例，见 [0.4.0 独立验收报告](v4-独立验收报告.md)。
+
 ## 0.3.0
 
 2026-12-19 实测。本机无 adb 与模拟器，未在真机上安装 0.3.0 的 APK，真机项未验证。

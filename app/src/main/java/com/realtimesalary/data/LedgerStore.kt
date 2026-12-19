@@ -294,6 +294,16 @@ object LedgerCodec {
             }
         }
 
+        // 2026-12-20：没有进行中的会话时，暂停标记没有意义，清掉；有进行中会话时标记照常保留。
+        val activeSessionPaused = if (activeSessionId == null) {
+            if (ledger.activeSessionPaused) {
+                warnings += "没有进行中的会话但仍标记为暂停，已清除该标记"
+            }
+            false
+        } else {
+            ledger.activeSessionPaused
+        }
+
         val heartbeat = if (ledger.lastHeartbeatWallMs < 0L) {
             warnings += "最后心跳时间为负值，已归零"
             0L
@@ -304,6 +314,14 @@ object LedgerCodec {
         val schedule = repairSchedule(ledger.schedule, today, warnings)
         val scheduleDays = repairScheduleDays(ledger.scheduleDays, warnings)
 
+        // 2026-12-19：账本记住的倍率必须是四个合法值之一，否则回到 1.0。
+        val multiplier = if (ScheduleRules.isAllowedMultiplier(ledger.multiplier)) {
+            ledger.multiplier
+        } else {
+            warnings += "记住的倍率 ${ledger.multiplier} 非法，已按 1.0 处理"
+            1.0
+        }
+
         return DecodedLedger(
             ledger = ledger.copy(
                 version = CURRENT_VERSION,
@@ -312,6 +330,8 @@ object LedgerCodec {
                 lastHeartbeatWallMs = heartbeat,
                 schedule = schedule,
                 scheduleDays = scheduleDays,
+                multiplier = multiplier,
+                activeSessionPaused = activeSessionPaused,
             ),
             warnings = warnings,
         )

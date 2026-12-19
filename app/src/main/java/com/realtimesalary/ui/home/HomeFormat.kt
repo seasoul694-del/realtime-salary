@@ -37,7 +37,11 @@ object HomeFormat {
         return "${date.monthValue}月${date.dayOfMonth}日 $week"
     }
 
-    /** 模式胶囊文案，例如“月薪制”。 */
+    /**
+     * 薪资模式名称，例如“月薪制”。
+     *
+     * 2026-12-19 主人裁决：首页右上角的模式胶囊去掉，本文案改供设置页「薪资设置」行的说明文字使用。
+     */
     fun modeLabel(mode: PayMode): String = when (mode) {
         PayMode.HOURLY -> "时薪制"
         PayMode.DAILY -> "日薪制"

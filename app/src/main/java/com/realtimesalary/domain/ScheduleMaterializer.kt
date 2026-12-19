@@ -3,6 +3,7 @@ package com.realtimesalary.domain
 import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.LedgerGateway
 import com.realtimesalary.data.SalarySettings
+import com.realtimesalary.data.SaveOutcome
 import com.realtimesalary.data.ScheduleDayRecord
 import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.Segment
@@ -23,7 +24,7 @@ import java.time.ZoneId
  * | --- | --- | --- |
  * | S-1 | 本地日期递增或墙钟跨过当日 23:59 | [settlePreviousDays] 的最后一日的整日结算，或 [settleFullDay] |
  * | S-2 | 用户保存排期配置 | [settleTodayAndSave]，用旧配置调用 |
- * | S-3 | 用户保存薪资设置或假期天数 | 同上，用旧薪资调用 |
+ * | S-3 | 用户保存薪资设置或假期天数 | [saveSettingsAndSettle]，用旧薪资结算后写入新设置 |
  * | S-4 | 应用启动补结算缺失历史日 | [backfillAndSave] |
  * | S-5 | 结算写盘失败 | 各 suspend 入口在写入失败时返回 [Status.FAILED]，不返回新账本 |
  *
@@ -276,13 +277,103 @@ object ScheduleMaterializer {
     }
 
     /**
+     * S-3：用户保存薪资设置。先用修改前的薪资把当日结算到修改时刻，再把新设置写入，
+     * 两次变化合并成一次整文件写入，对应排期计划书 5.2 表第 3 行与设计文档 4.2、4.5 的样例三。
+     *
+     * 用旧薪资结算，是为了让修改时刻之前的部分按旧口径落定，之后的部分按新口径继续；
+     * 若直接写入新设置，跨日结算会把整天都按新薪资重算。新设置不影响金额折算
+     * （只改了小数位、屏幕常亮、后台通知）时不结算，直接写入。
+     *
+     * 写盘失败时账本原样，返回失败结果与原因（S-5）。
+     *
+     * @param nowWallMs 修改发生的墙钟毫秒，即结算到该时刻。
+     */
+    suspend fun saveSettingsAndSettle(
+        gateway: LedgerGateway,
+        settings: SalarySettings,
+        nowWallMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): SaveOutcome {
+        val ledger = gateway.loadLedger().ledger
+        val base = if (RateCalculator.affectsRates(ledger.settings, settings)) {
+            settleToday(ledger, nowWallMs, ledger.settings, zoneId).ledger
+        } else {
+            ledger
+        }
+        return gateway.saveLedger(base.copy(settings = settings))
+    }
+
+    /**
+     * 当日的结算边界：已落盘分段的最晚结束时刻，即 [settle] 追加新分段的起点。
+     * 当日没有记录、没有分段或已作废时返回 null。
+     *
+     * 首页、统计页与通知据此把当日的显示金额分成两段：边界之前取已结算的金额，
+     * 边界之后按当前配置与当前时薪实时计算，见 [ScheduleCalculator.lockSettledPart]。
+     */
+    fun settledUntilWallMs(records: List<ScheduleDayRecord>, day: LocalDate): Long? =
+        records.firstOrNull { it.dayKey == day.toString() && !it.voided }
+            ?.wires
+            ?.maxOfOrNull { it.startWallMs + it.durationMs }
+
+    /** 当日已结算分段的金额之和，未取整；当日没有记录或已作废时为 0。 */
+    fun settledAmount(records: List<ScheduleDayRecord>, day: LocalDate): Double =
+        records.firstOrNull { it.dayKey == day.toString() && !it.voided }
+            ?.wires
+            ?.sumOf { RateCalculator.segmentAmount(it) }
+            ?: 0.0
+
+    /**
+     * [day] 的读数是否计入跨午夜段溢出到该日凌晨的部分，口径与排期首页、统计页一致：
+     * 前一日不早于启用日；启用日为空表示尚未设置，视为没有起始限制。
+     *
+     * 供引擎给实时页折算「排期今日已记」时使用，引擎不依赖界面层的格式化函数。
+     */
+    fun includesTailOfPreviousWindow(day: LocalDate, enabledFromDayKey: String): Boolean {
+        if (enabledFromDayKey.isBlank()) return true
+        val enabledFrom = runCatching { LocalDate.parse(enabledFromDayKey) }.getOrNull() ?: return true
+        return !day.minusDays(1).isBefore(enabledFrom)
+    }
+
+    /**
+     * 此刻所在自然日的排期显示读数，口径与排期首页一致。
+     *
+     * 排期未启用、当日已清除、当日不工作或薪资无效时返回 null。
+     * 当日已有结算记录时，已结算部分锁定，边界之后按当前配置实时计算。
+     * 供实时页的「排期今日已记」与清除指定日期页的今天一行使用，两处不各写一套。
+     *
+     * @param nowWallMs 此刻的墙钟毫秒，自然日由它换算。
+     */
+    fun todayDisplayBilling(
+        ledger: Ledger,
+        nowWallMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): ScheduleCalculator.DayBilling? {
+        val schedule = ledger.schedule
+        if (!schedule.enabled) return null
+        val day = Instant.ofEpochMilli(nowWallMs).atZone(zoneId).toLocalDate()
+        val records = ledger.scheduleDays
+        if (records.any { it.dayKey == day.toString() && it.voided }) return null
+        val rates = ScheduleCalculator.ratesOrNull(ledger.settings, schedule, day) ?: return null
+        val includeTail = includesTailOfPreviousWindow(day, schedule.enabledFromDayKey)
+        val billing = ScheduleCalculator.dayBilling(nowWallMs, schedule, rates.hourlyRate, zoneId, includeTail)
+        val settledUntil = settledUntilWallMs(records, day) ?: return billing
+        val atBoundary = ScheduleCalculator.dayBilling(settledUntil, schedule, rates.hourlyRate, zoneId, includeTail)
+        return ScheduleCalculator.lockSettledPart(billing, atBoundary, settledAmount(records, day))
+    }
+
+    /**
      * 启动时补结算缺失的历史日，对应 S-4。纯函数，先算出要补哪些日与补完后的账本。
      *
-     * 三个边界按设计文档 4.6：
-     * 1. 起点取 `schedule.enabledFromDayKey` 与「账本中最后一条排期日记录的次一日」两者中较晚的一个，
-     *    这样既能补齐中间缺失日，也不会重算已经落盘的日期。
+     * 逐日检查 [起点, 终点] 里没有日记录的日期，按日期升序逐日整日结算；已有记录的日期（含作废日）
+     * 原样跳过、不重算。
+     * 1. 起点取 `schedule.enabledFromDayKey`；启用日为空串（异常旧账本）时沿用旧口径，取账本中不晚于
+     *    今日的最后一条排期日记录的次日，没有记录时为空。
      * 2. 终点为设备本地今日的前一日。
-     * 3. 任何一日跳过（作废或早于启用日）都不算失败，继续下一日。
+     * 3. 任何一日跳过（早于启用日、当日不工作或作废）都不算失败，继续下一日。
+     *
+     * 2026-12-20 修复（独立验收观察项，主人批准）：此前只从「最后一条记录的次日」往后补，
+     * 若某次补结算中途写盘失败（S-5），随后用户保存排期或薪资（S-2/S-3 会写入当日的日记录），
+     * 最后记录日越过中间缺失日，下一次补结算从更晚的日期开始，缺失的那几天永远不会回补。
      */
     fun planBackfill(
         ledger: Ledger,
@@ -292,22 +383,31 @@ object ScheduleMaterializer {
     ): Pair<Ledger, List<LocalDate>> {
         val schedule = ledger.schedule
         if (!schedule.enabled) return ledger to emptyList()
-        val lastSettled = ledger.scheduleDays
-            .mapNotNull { runCatching { LocalDate.parse(it.dayKey) }.getOrNull() }
-            .maxOrNull()
-        val enabledFrom = enabledFromDayKeyOrNull(schedule)
-        val candidates = listOfNotNull(lastSettled?.plusDays(1), enabledFrom)
-        val start = candidates.maxOrNull() ?: return ledger to emptyList()
         val end = today.minusDays(1)
+        val existing = ledger.scheduleDays
+            .mapNotNull { runCatching { LocalDate.parse(it.dayKey) }.getOrNull() }
+            .toSet()
+        val enabledFrom = enabledFromDayKeyOrNull(schedule)
+        // 2026-12-19：晚于今天的日记录不参与「最后结算日」的判定。系统日期曾被改到未来时会留下这种记录，
+        // 若拿它当起点，之后的跨日结算与启动补结算会一直停摆到真实日期越过它为止。
+        val start = if (enabledFrom != null) {
+            enabledFrom
+        } else {
+            val lastSettled = existing.filter { !it.isAfter(today) }.maxOrNull()
+                ?: return ledger to emptyList()
+            lastSettled.plusDays(1)
+        }
         if (start.isAfter(end)) return ledger to emptyList()
 
         var current = ledger
         val settledDays = mutableListOf<LocalDate>()
         var day = start
         while (!day.isAfter(end)) {
-            val result = settleFullDay(current, day, settings, zoneId)
-            current = result.ledger
-            if (result.settled) settledDays += day
+            if (day !in existing) {
+                val result = settleFullDay(current, day, settings, zoneId)
+                current = result.ledger
+                if (result.settled) settledDays += day
+            }
             day = day.plusDays(1)
         }
         return current to settledDays

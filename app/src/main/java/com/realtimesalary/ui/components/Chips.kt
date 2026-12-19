@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,32 +83,6 @@ fun SelectChip(
                 else -> AppColors.TextSecondary
             },
             textAlign = TextAlign.Center,
-        )
-    }
-}
-
-/**
- * 4.2 第 1 项：当前薪资模式胶囊，点击进入薪资设置页（4.1 规定从首页顶部进入）。
- *
- * 文案使用浅紫 [AppColors.PurpleLight]，与 4.6.2 的“模式胶囊文字”一致。
- */
-@Composable
-fun ModeChip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(AppColors.CardHighlight)
-            .border(1.dp, AppColors.Outline, RoundedCornerShape(percent = 50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = text, style = AppType.Caption, color = AppColors.PurpleLight)
-        Text(
-            text = " ›",
-            style = AppType.Caption,
-            color = AppColors.PurpleLight,
-            modifier = Modifier.padding(start = 2.dp),
         )
     }
 }

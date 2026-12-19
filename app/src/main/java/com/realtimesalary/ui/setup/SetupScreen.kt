@@ -22,6 +22,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -29,23 +31,26 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.realtimesalary.data.PayMode
+import com.realtimesalary.data.WorkSchedule
+import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.ui.AppState
 import com.realtimesalary.ui.components.ModeSegmentedRow
 import com.realtimesalary.ui.components.PageHeader
 import com.realtimesalary.ui.components.PrimaryActionButton
 import com.realtimesalary.ui.components.SectionCard
-import com.realtimesalary.ui.components.StepperRow
+import com.realtimesalary.ui.home.HomeFormat
 import com.realtimesalary.ui.theme.AppColors
 import com.realtimesalary.ui.theme.AppType
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
- * 薪资设置页，对应计划书 4.3 的六项：
- * 模式选择、金额输入、每日工时、假期天数、折算预览、保存校验。
+ * 薪资设置页，对应计划书 4.3：模式选择、金额输入、折算预览、保存校验。
  *
- * 本页是压栈页面，从首页顶部的模式胶囊或主按钮进入，返回后回到首页。
- * 编辑期间只改本地草稿，点保存且通过 3.8 校验后才写回完整设置对象。
+ * 2026-12-19 主人裁决（计划书第 16 节）：4.3 第 3 项「每日工时」与第 4 项「假期天数」从本页去掉。
+ * 每日工时跟随排期设置的工作时段；假期天数保存时恒为 0。
+ *
+ * 本页是压栈页面，入口在设置页「排期设置」上方；薪资未通过校验时，实时页与排期页的引导按钮
+ * 也进入本页。编辑期间只改本地草稿，点保存且通过 3.8 校验后才写回完整设置对象。
  */
 @Composable
 fun SetupScreen(
@@ -54,7 +59,7 @@ fun SetupScreen(
 ) {
     val settings by app.settings.collectAsState()
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf<SetupDraft?>(null) }
+    var draft by rememberSaveable(stateSaver = SetupDraftSaver) { mutableStateOf<SetupDraft?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
 
     // 账本异步载入，第一次拿到设置时初始化草稿；之后不再覆盖用户正在编辑的内容。
@@ -69,6 +74,13 @@ fun SetupScreen(
     }
 
     val current = draft
+    val ledger by app.ledger.collectAsState()
+    val schedule = ledger?.schedule ?: WorkSchedule()
+    val today = remember { app.structure.value.today }
+    // 2026-12-19：每日工时跟随排期，预览卡按当日生效的工时折算，见计划书第 16 节 2026-12-19 第 3 条。
+    val hours = remember(settings, schedule, today) {
+        RateCalculator.effectiveDailyHours(settings, schedule, today)
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -82,7 +94,7 @@ fun SetupScreen(
         if (current == null) {
             return@Column
         }
-        val preview = remember(current) { current.preview() }
+        val preview = remember(current, hours) { current.preview(hours) }
 
         // 4.3 第 1 项：四段模式选择。
         Text(text = "薪资模式", style = AppType.Caption, color = AppColors.TextSecondary)
@@ -135,33 +147,15 @@ fun SetupScreen(
             ),
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // 4.3 第 3 项：每日工时步进 0.5，范围 0.5 至 24。
-        StepperRow(
-            title = "每日工时",
-            valueText = String.format(Locale.ROOT, "%.1f", current.dailyHours),
-            hint = "步进 ${SetupDraft.HOURS_STEP} 小时，范围 ${SetupDraft.MIN_DAILY_HOURS} 至 ${SetupDraft.MAX_DAILY_HOURS}",
-            onMinus = { draft = current.stepHours(-SetupDraft.HOURS_STEP) },
-            onPlus = { draft = current.stepHours(SetupDraft.HOURS_STEP) },
-            minusEnabled = current.dailyHours > SetupDraft.MIN_DAILY_HOURS,
-            plusEnabled = current.dailyHours < SetupDraft.MAX_DAILY_HOURS,
+        // 2026-12-19：4.3 第 3 项「每日工时」与第 4 项「假期天数」按主人裁决去掉，
+        // 见计划书第 16 节 2026-12-19 第 3 条。这里说明工时从哪里来。
+        Text(
+            text = hoursCaption(scheduleEnabled = schedule.enabled, hours = hours),
+            style = AppType.Caption,
+            color = AppColors.TextSecondary,
         )
-
-        // 4.3 第 4 项：假期天数步进 1，范围 0 至 21，仅月薪与年薪模式显示。
-        if (current.holidayVisible) {
-            StepperRow(
-                title = "当月假期天数",
-                valueText = "${current.holidayDays}",
-                hint = "步进 ${SetupDraft.HOLIDAY_STEP} 天，范围 ${SetupDraft.MIN_HOLIDAY_DAYS} 至 ${SetupDraft.MAX_HOLIDAY_DAYS}",
-                onMinus = { draft = current.stepHoliday(-SetupDraft.HOLIDAY_STEP) },
-                onPlus = { draft = current.stepHoliday(SetupDraft.HOLIDAY_STEP) },
-                minusEnabled = current.holidayDays > SetupDraft.MIN_HOLIDAY_DAYS,
-                plusEnabled = current.holidayDays < SetupDraft.MAX_HOLIDAY_DAYS,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
 
         // 4.3 第 5 项：折算预览卡，实时显示日工资、时薪、每秒收入与跳动小数位。
         SectionCard {
@@ -190,14 +184,6 @@ fun SetupScreen(
                     label = "小数位",
                     value = preview.decimalsText,
                     modifier = Modifier.weight(1f),
-                )
-            }
-            if (preview.holidayHint != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = preview.holidayHint,
-                    style = AppType.Caption,
-                    color = AppColors.TextSecondary,
                 )
             }
             if (preview.errorText != null) {
@@ -247,4 +233,17 @@ private fun PreviewCell(label: String, value: String, modifier: Modifier = Modif
         Text(text = label, style = AppType.Caption, color = AppColors.TextSecondary)
         Text(text = value, style = AppType.Number, color = AppColors.TextPrimary)
     }
+}
+
+/** 草稿的保存与恢复：旋转屏幕重建界面后，正在填写的内容不丢，2026-12-19 新增。 */
+private val SetupDraftSaver = Saver<SetupDraft?, List<String>>(
+    save = { SetupDraft.toSaved(it) },
+    restore = { SetupDraft.fromSaved(it) },
+)
+
+/** 工时说明：每日工时跟随排期设置的工作时段；排期未启用时按账本保存的工时折算。 */
+private fun hoursCaption(scheduleEnabled: Boolean, hours: Double): String = if (scheduleEnabled) {
+    "每日工时跟随排期设置的工作时段，当前为每天 ${HomeFormat.targetHours(hours)}"
+} else {
+    "每日工时跟随排期设置的工作时段；设置排期前按每天 ${HomeFormat.targetHours(hours)} 折算"
 }

@@ -732,8 +732,9 @@ class ScheduleMaterializerTest {
     // ---------- S-4 补结算 ----------
 
     @Test
-    fun `S-4 补结算缺失三日得 1518_99`() {
-        // 启用日 12-08，已结算到 12-09，今日 12-12，需补 12-10 与 12-11。
+    fun `S-4 补结算缺失三日按配置结算合计 2500_01`() {
+        // 启用日 12-08，账本里只有 12-09 一条记录，今日 12-12。
+        // 2026-12-20 起补结算从启用日逐日检查缺失日：12-08、12-10、12-11 三天没有记录，全部补齐。
         val ledger = baseLedger(
             sched = schedule(enabledFrom = "2026-12-08"),
             scheduleDays = listOf(
@@ -743,12 +744,12 @@ class ScheduleMaterializerTest {
 
         val (backfilled, days) = ScheduleMaterializer.planBackfill(ledger, day(12), settings(), zone)
 
-        assertEquals(listOf(day(10), day(11)), days)
-        assertEquals(3, backfilled.scheduleDays.size)
-        // 12-09 已有 506.33，补的 12-10 与 12-11 各按配置满额结算；配置第二段为 1.5 倍，
-        // 因此两日各 664.56，逐日取整后相加 506.33 + 664.56 + 664.56 = 1835.45。
+        assertEquals(listOf(day(8), day(10), day(11)), days)
+        assertEquals(4, backfilled.scheduleDays.size)
+        // 12-09 已有 506.33，补的 12-08、12-10 与 12-11 各按配置满额结算；配置第二段为 1.5 倍，
+        // 因此三日各 664.56，逐日取整后相加 664.56 × 3 + 506.33 = 2500.01。
         val total = StatsAggregator.aggregateWithSchedule(backfilled, 2026, 12, zone).totalAmount
-        assertEquals(1835.45, total, 0.0)
+        assertEquals(2500.01, total, 0.0)
     }
 
     @Test
@@ -765,16 +766,18 @@ class ScheduleMaterializerTest {
 
         val (backfilled, days) = ScheduleMaterializer.planBackfill(ledger, day(12), settings(), zone)
 
-        assertEquals(listOf(day(10), day(11)), days)
-        // 506.33 + 664.56 之前的 12-09 是一条空记录，金额为 0，因此合计为两日各 506.33。
+        // 12-08、12-10、12-11 没有记录，按每日 506.33 各补一天。
+        assertEquals(listOf(day(8), day(10), day(11)), days)
+        // 12-09 是一条空记录，金额为 0。
         val totals = backfilled.scheduleDays.associate { record ->
             record.dayKey to RateCalculator.sessionAmount(record.wires)
         }
+        assertTrue(totals["2026-12-08"] == 506.32911392405066)
         assertTrue(totals["2026-12-10"] == 506.32911392405066)
         assertTrue(totals["2026-12-11"] == 506.32911392405066)
-        // 三日合计按 R-2 逐日取整后相加：0.00 + 506.33 + 506.33 = 1012.66。
+        // 四日合计按 R-2 逐日取整后相加：506.33 × 3 + 0.00 = 1518.99。
         val total = StatsAggregator.aggregateWithSchedule(backfilled, 2026, 12, zone).totalAmount
-        assertEquals(1012.66, total, 0.0)
+        assertEquals(1518.99, total, 0.0)
     }
 
     @Test
@@ -790,9 +793,12 @@ class ScheduleMaterializerTest {
 
     @Test
     fun `S-4 无缺失日时不产生任何记录`() {
+        // 启用日 12-08 到昨日 12-10 每天都有记录，补结算无事可做。
         val ledger = baseLedger(
             sched = schedule(enabledFrom = "2026-12-08"),
             scheduleDays = listOf(
+                ScheduleDayRecord("2026-12-08", wires = fullDayWires(day = 8, 63.29113924050633)),
+                ScheduleDayRecord("2026-12-09", wires = fullDayWires(day = 9, 63.29113924050633)),
                 ScheduleDayRecord("2026-12-10", wires = fullDayWires(day = 10, 63.29113924050633)),
             ),
         )
@@ -800,7 +806,7 @@ class ScheduleMaterializerTest {
         val (backfilled, days) = ScheduleMaterializer.planBackfill(ledger, day(11), settings(), zone)
 
         assertTrue(days.isEmpty())
-        assertEquals(1, backfilled.scheduleDays.size)
+        assertEquals(3, backfilled.scheduleDays.size)
     }
 
     // ---------- 跨午夜 ----------

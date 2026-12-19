@@ -12,7 +12,9 @@ import com.realtimesalary.data.PayMode
 import com.realtimesalary.data.SalaryDefaults
 import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.data.SaveOutcome
+import com.realtimesalary.data.ScheduleWindow
 import com.realtimesalary.data.Segment
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.data.WorkSession
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -608,6 +610,40 @@ class SessionEngineTest {
             listOf("started", "paused", "resumed", "stopped"),
             recorder.calls,
         )
+    }
+
+    // ---------- 每日工时跟随排期（2026-12-19 主人裁决，计划书第 16 节） ----------
+
+    /** 已启用的排期，工作日 09:00-13:00，共 4 小时；周末沿用工作日。 */
+    private fun fourHourSchedule(): WorkSchedule = WorkSchedule(
+        windows = listOf(ScheduleWindow(540, 780, 1.0)),
+        enabled = true,
+        enabledFromDayKey = "2026-12-01",
+    )
+
+    @Test
+    fun `排期启用后新分段的时薪快照按当日窗口折算`() = runBlocking {
+        // 夹具的采样时刻是 2026-12-08 09:00，周二，走工作日那套，W = 4。
+        val fixture = fixture(ledger = defaultLedger().copy(schedule = fourHourSchedule()))
+
+        assertEquals(OperationResult.Success, fixture.engine.start())
+
+        val segment = fixture.gateway.stored.sessions.single().segments.single()
+        // D ÷ W = 10000 ÷ 19.75 ÷ 4，不再是按账本工时 8 折算的 hourlyRate。
+        assertEquals((10000.0 / 19.75) / 4.0, segment.hourlyRate, 1e-12)
+        assertEquals(4.0, fixture.engine.uiState.value.dailyHours, 0.0)
+        assertEquals(10000.0 / 19.75, fixture.engine.uiState.value.dailyTargetAmount, 1e-9)
+    }
+
+    @Test
+    fun `排期未启用时时薪快照与每日目标沿用账本工时`() = runBlocking {
+        val fixture = fixture()
+
+        assertEquals(OperationResult.Success, fixture.engine.start())
+
+        assertEquals(hourlyRate, fixture.gateway.stored.sessions.single().segments.single().hourlyRate, 1e-9)
+        assertEquals(8.0, fixture.engine.uiState.value.dailyHours, 0.0)
+        assertEquals(10000.0 / 19.75, fixture.engine.uiState.value.dailyTargetAmount, 1e-9)
     }
 
     private class Fixture(

@@ -37,11 +37,11 @@ import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.domain.ScheduleCalculator
+import com.realtimesalary.domain.ScheduleMaterializer
 import com.realtimesalary.ui.AppState
 import com.realtimesalary.ui.HomeStructure
 import com.realtimesalary.ui.components.Hairline
 import com.realtimesalary.ui.components.MetricColumn
-import com.realtimesalary.ui.components.ModeChip
 import com.realtimesalary.ui.components.MultiplierChip
 import com.realtimesalary.ui.components.MultiplierTag
 import com.realtimesalary.ui.components.PrimaryActionButton
@@ -68,7 +68,8 @@ import java.time.ZoneId
  *
  * 窗口判定一律调用 [ScheduleCalculator.position]，本页不另写一套，依据排期计划书 6.2 末段。
  *
- * @param onOpenSetup 进入薪资设置页，顶部模式胶囊使用。
+ * @param onOpenSetup 进入薪资设置页，薪资设置未通过校验时的引导按钮使用。
+ *   2026-12-19 起顶部不再有模式胶囊，入口在设置页「排期设置」上方。
  * @param onOpenScheduleSetup 进入排期设置页，第 6 项倍率胶囊与配置缺失时的引导按钮使用。
  */
 @Composable
@@ -90,6 +91,14 @@ fun ScheduleHomeScreen(
     val rates = remember(settings, schedule, today) { ScheduleCalculator.ratesOrNull(settings, schedule, today) }
     val noWorkToday = remember(schedule, today) { ScheduleHomeFormat.isNoWorkDay(schedule, today) }
     val voided = remember(records, today) { ScheduleHomeFormat.isVoided(records, today) }
+    // 当日已有结算记录时（保存过排期或薪资），显示金额 = 已结算部分锁定 + 结算边界之后实时计算，
+    // 见设计文档 4.5 与 ScheduleCalculator.lockSettledPart。
+    val settledUntilWallMs = remember(records, today, voided) {
+        if (voided) null else ScheduleMaterializer.settledUntilWallMs(records, today)
+    }
+    val settledAmount = remember(records, today, voided) {
+        if (voided) 0.0 else ScheduleMaterializer.settledAmount(records, today)
+    }
     val includeTail = remember(schedule.enabledFromDayKey, today) {
         ScheduleHomeFormat.includesPreviousDayTail(today, schedule.enabledFromDayKey)
     }
@@ -101,6 +110,8 @@ fun ScheduleHomeScreen(
         voided = voided,
         includeTail = includeTail,
         zoneId = zoneId,
+        settledUntilWallMs = settledUntilWallMs,
+        settledAmount = settledAmount,
     )
 
     Column(
@@ -110,8 +121,8 @@ fun ScheduleHomeScreen(
             .padding(horizontal = 20.dp),
     ) {
         Spacer(modifier = Modifier.height(6.dp))
-        // 第 1 项：日期星期与薪资模式胶囊，与实时模式相同。
-        TopInfoRow(structure = structure, settings = settings, onOpenSetup = onOpenSetup)
+        // 第 1 项：日期星期。2026-12-19 起右侧的薪资模式胶囊去掉，入口移到设置页。
+        TopInfoRow(structure = structure)
         Spacer(modifier = Modifier.height(14.dp))
 
         if (rates == null) {
@@ -185,7 +196,7 @@ fun ScheduleHomeScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         // 第 9 项：今日各段。
-        TodayWindowsBlock(tick = tick, decimals = decimals, voided = voided)
+        TodayWindowsBlock(tick = tick, decimals = decimals, voided = voided, settledAmount = settledAmount)
         Spacer(modifier = Modifier.height(20.dp))
     }
 }
@@ -227,6 +238,8 @@ private fun rememberScheduleTick(
     voided: Boolean,
     includeTail: Boolean,
     zoneId: ZoneId,
+    settledUntilWallMs: Long?,
+    settledAmount: Double,
 ): ScheduleTick {
     // 必须转成 Compose 的 State 再读：app.wallClock 的类型是 StateFlow<Long>，它的 value 是普通
     // getter，快照系统观察不到；若直接写 val wallClock = app.wallClock，下面两个 derivedStateOf
@@ -236,7 +249,7 @@ private fun rememberScheduleTick(
     val wallClock: State<Long> = app.wallClock.collectAsState()
     // 这些参数任一变化都要重建两路派生状态，因此一并作为 remember 的键；
     // 墙钟刻意不在这里当键，它由 lambda 内部读取，见上面的说明。
-    val billing = remember(schedule, hourlyRate, today, voided, includeTail, zoneId) {
+    val billing = remember(schedule, hourlyRate, today, voided, includeTail, zoneId, settledUntilWallMs, settledAmount) {
         derivedStateOf {
             ScheduleHomeFormat.dayBilling(
                 nowWallMs = wallClock.value,
@@ -246,6 +259,8 @@ private fun rememberScheduleTick(
                 voided = voided,
                 includePreviousDayTail = includeTail,
                 zoneId = zoneId,
+                settledUntilWallMs = settledUntilWallMs,
+                settledAmount = settledAmount,
             )
         }
     }
@@ -255,25 +270,19 @@ private fun rememberScheduleTick(
     return remember(billing, position) { ScheduleTick(billing, position) }
 }
 
-/** 4.2 第 1 项与排期 6.3 第 1 项：左侧日期星期，右侧薪资模式胶囊。 */
+/**
+ * 4.2 第 1 项与排期 6.3 第 1 项：左侧日期星期。
+ *
+ * 2026-12-19 主人裁决：右侧的薪资模式胶囊去掉，薪资设置入口移到设置页「排期设置」上方，
+ * 见 `docs/项目计划书.md` 第 16 节 2026-12-19 第 1 条。
+ */
 @Composable
-private fun TopInfoRow(
-    structure: HomeStructure,
-    settings: SalarySettings,
-    onOpenSetup: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = HomeFormat.dateLabel(structure.today),
-            style = AppType.Caption,
-            color = AppColors.TextSecondary,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        ModeChip(text = HomeFormat.modeLabel(settings.mode), onClick = onOpenSetup)
-    }
+private fun TopInfoRow(structure: HomeStructure) {
+    Text(
+        text = HomeFormat.dateLabel(structure.today),
+        style = AppType.Caption,
+        color = AppColors.TextSecondary,
+    )
 }
 
 /**
@@ -560,12 +569,16 @@ private fun StatusRow(tick: ScheduleTick, schedule: WorkSchedule, today: LocalDa
  *
  * 每行给出段号、起止时刻、倍率、该段已结算金额或「未开始」，依据排期计划书 6.3 第 9 项。
  * 当日被今日作废时，金额恒为 0 且各段显示为未开始，依据设计文档 9.2 的界面表现与 9.3 的抑制范围。
+ *
+ * @param settledAmount 当日已结算分段的金额之和。保存过排期或薪资后它大于 0，各段仍按当前配置
+ *   实时计算，表头说明今日合计里另含的这部分，避免各段之和与合计对不上时让人误以为算错。
  */
 @Composable
 private fun TodayWindowsBlock(
     tick: ScheduleTick,
     decimals: Int,
     voided: Boolean,
+    settledAmount: Double,
 ) {
     val billing by tick.billing
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -575,6 +588,12 @@ private fun TodayWindowsBlock(
             // 只说明当日已被作废这一状态事实。计划书 4.6.3 限定危险红只用于清除数据等
             // 破坏性操作，本行是状态标签而非操作入口，因此用次文字色，不用危险红。
             Text(text = "今日已作废", style = AppType.Caption, color = AppColors.TextSecondary)
+        } else if (settledAmount > 0.0) {
+            Text(
+                text = "含已结算 ${ScheduleHomeFormat.money(settledAmount, decimals)}",
+                style = AppType.Caption,
+                color = AppColors.TextSecondary,
+            )
         }
     }
     val rows = remember(billing, decimals) { ScheduleHomeFormat.windowRows(billing, decimals) }
@@ -647,7 +666,7 @@ private fun ScheduleConfigGuide(
             text = if (settingsValid) {
                 "先在排期设置页配置至少一段上下班时间，排期页才能按墙钟计算今日金额。"
             } else {
-                "请先到薪资设置页填写有效金额与每日工时，排期页需要先算出排期时薪。"
+                "请先到薪资设置页填写有效金额，排期页需要先算出排期时薪。"
             },
             style = AppType.Caption,
             color = AppColors.TextSecondary,

@@ -87,12 +87,16 @@ object ScheduleCalculator {
             is RateCalculator.SettingsValidation.Rejected -> return null
         }
         val windowHours = windowMinutes.toDouble() / 60.0
-        val hourlyRate = derived.dailyWage / windowHours
+        // 2026-12-19 主人裁决「每日工时跟随排期」（计划书第 16 节）：日工资按「每日工时 = 当日窗口总时长」
+        // 折算，时薪模式的 D 因此是 时薪 × W，不再乘账本里保存的工时；其余三种模式的 D 与工时无关，结果不变。
+        // W × H_eff = D 仍成立。standardHourlyRate 仍按账本保存的工时折算，留给新旧口径对照。
+        val dailyWage = RateCalculator.computeRates(settings.copy(dailyHours = windowHours)).dailyWage
+        val hourlyRate = dailyWage / windowHours
         if (!hourlyRate.isFinite() || hourlyRate <= 0.0) return null
         return Rates(
             windowMinutes = windowMinutes,
             windowHours = windowHours,
-            dailyWage = derived.dailyWage,
+            dailyWage = dailyWage,
             standardHourlyRate = derived.hourlyRate,
             hourlyRate = hourlyRate,
             perSecondAmount = perSecond(hourlyRate),
@@ -512,6 +516,30 @@ object ScheduleCalculator {
         val start = maxOf(startA, startB)
         val end = minOf(endA, endB)
         return (end - start).coerceAtLeast(0L)
+    }
+
+    /**
+     * 当日的显示口径：已结算部分锁定不变，结算边界之后按当前配置与当前时薪实时计算。
+     *
+     * 对应设计文档 4.5：S-2 与 S-3 的用意是让修改时刻之前的部分按旧口径落定，之后的部分按新口径继续。
+     * 保存排期或薪资之后，整日实时值 [billing] 会把边界之前的部分也按新口径重算，
+     * 这里把那一部分换成已结算金额 [settledAmount]。修改配置的样例见设计文档 4.5 样例一至三。
+     *
+     * 墙钟被拨回边界之前时，边界之后的实时部分按 0 计，只显示已结算金额。
+     *
+     * @param billing 此刻按当前配置与当前时薪折算的当日计费结果。
+     * @param billingAtBoundary 同一配置、同一时薪下结算到边界时刻的当日计费结果；
+     *   为 null 表示当日没有已结算部分，原样返回 [billing]。
+     * @param settledAmount 已结算分段的金额之和，未取整。
+     */
+    fun lockSettledPart(
+        billing: DayBilling,
+        billingAtBoundary: DayBilling?,
+        settledAmount: Double,
+    ): DayBilling {
+        if (billingAtBoundary == null) return billing
+        val sinceBoundary = (billing.amount - billingAtBoundary.amount).coerceAtLeast(0.0)
+        return billing.copy(amount = settledAmount + sinceBoundary)
     }
 
     /**

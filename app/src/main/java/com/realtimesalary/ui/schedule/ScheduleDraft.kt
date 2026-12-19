@@ -225,6 +225,52 @@ data class ScheduleDraft(
             val end = if (rawEnd <= MINUTES_PER_DAY) rawEnd else rawEnd - MINUTES_PER_DAY
             return ScheduleWindow(startMinute = start, endMinute = end, multiplier = 1.0)
         }
+
+        /**
+         * 草稿的扁平保存形式，供旋转屏幕重建界面后恢复，2026-12-19 新增。
+         * 依次是启用日、周末是否单独设置、工作日段数与每段的上班分钟数、下班分钟数、倍率、周末段数与同样的三元组。
+         * [toSaved] 与 [fromSaved] 互为逆运算。
+         */
+        fun toSaved(draft: ScheduleDraft): List<String> = buildList {
+            add(draft.enabledFromDayKey)
+            add(draft.weekendEnabled.toString())
+            appendWindows(draft.windows)
+            appendWindows(draft.weekendWindows)
+        }
+
+        /** 从 [toSaved] 的保存形式恢复草稿；内容无法解析时返回 null，界面会按已保存的配置重新生成草稿。 */
+        fun fromSaved(values: List<String>): ScheduleDraft? = try {
+            var index = 0
+            fun next(): String = values[index++]
+            val enabledFromDayKey = next()
+            val weekendEnabled = next().toBooleanStrict()
+            val windows = readWindows(::next)
+            val weekendWindows = readWindows(::next)
+            ScheduleDraft(
+                windows = windows,
+                weekendWindows = weekendWindows,
+                weekendEnabled = weekendEnabled,
+                enabledFromDayKey = enabledFromDayKey,
+            )
+        } catch (error: RuntimeException) {
+            null
+        }
+
+        private fun MutableList<String>.appendWindows(windows: List<ScheduleWindow>) {
+            add(windows.size.toString())
+            windows.forEach { window ->
+                add(window.startMinute.toString())
+                add(window.endMinute.toString())
+                add(window.multiplier.toString())
+            }
+        }
+
+        private fun readWindows(next: () -> String): List<ScheduleWindow> {
+            val count = next().toInt()
+            return List(count) {
+                ScheduleWindow(next().toInt(), next().toInt(), next().toDouble())
+            }
+        }
     }
 }
 
@@ -259,7 +305,12 @@ interface ScheduleActions {
     /** 保存草稿：先按 S-2 结算到修改时刻，再写回新配置。 */
     suspend fun save(draft: ScheduleDraft): ScheduleSaveResult
 
-    /** 今日作废：按排期计划书 8.4 与设计文档 9.2 把当日记录置为 0 元。 */
+    /**
+     * 今日作废：按排期计划书 8.4 与设计文档 9.2 把当日记录置为 0 元。
+     *
+     * 2026-12-19 主人裁决（计划书第 16 节第 5 条）：排期设置页不再调用本方法，按日期清除统一走
+     * 引擎的 [com.realtimesalary.domain.DayDataCleaner]。方法保留，落盘表现与验收用例不变。
+     */
     suspend fun voidToday(): ScheduleVoidResult
 }
 

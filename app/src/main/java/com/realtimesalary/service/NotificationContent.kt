@@ -6,9 +6,11 @@ import com.realtimesalary.data.Ledger
 import com.realtimesalary.data.SalarySettings
 import com.realtimesalary.data.ScheduleRules
 import com.realtimesalary.data.ScheduleWindow
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.EarningUiState
 import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.domain.ScheduleCalculator
+import com.realtimesalary.domain.ScheduleMaterializer
 import com.realtimesalary.domain.TimerState
 import java.time.Instant
 import java.time.LocalDate
@@ -89,10 +91,18 @@ object NotificationContent {
      *
      * @param settings 仓储里的当前设置，用于重新折算时薪与小数位；为 null 或校验未通过时
      *   退回引擎状态里的折算值。
+     * @param schedule 仓储里的当前排期配置。2026-12-19 起实时页的每日工时跟随排期，
+     *   折算走 [RateCalculator.validateForDate]，见计划书第 16 节。
+     * @param date 折算使用的自然日，默认取设备本地今天。
      */
-    fun fields(state: EarningUiState, settings: SalarySettings? = null): NotificationFields {
+    fun fields(
+        state: EarningUiState,
+        settings: SalarySettings? = null,
+        schedule: WorkSchedule = WorkSchedule(),
+        date: LocalDate = LocalDate.now(),
+    ): NotificationFields {
         val rates = settings?.let { candidate ->
-            (RateCalculator.validate(candidate) as? RateCalculator.SettingsValidation.Accepted)?.rates
+            (RateCalculator.validateForDate(candidate, schedule, date) as? RateCalculator.SettingsValidation.Accepted)?.rates
         }
         val decimals = rates?.decimals ?: state.decimals
         val hourlyRate = rates?.hourlyRate ?: state.hourlyRate
@@ -126,6 +136,8 @@ object NotificationContent {
         if (ledger == null) return false
         if (ledger.homeMode != HomeMode.SCHEDULE) return false
         if (!ledger.schedule.enabled) return false
+        // 2026-12-19：「后台通知」开关关闭时排期服务不运行，与实时模式同一口径。
+        if (!ledger.settings.backgroundNotification) return false
         // 按当日取时间段（T5）：工作日取 windows，周末按 weekendEnabled 取周末套或沿用工作日套。
         // 周末启用但周末套为空表示周末不工作，当日没有生效窗口，服务不启动或按停止处理。
         val day = localDateOf(nowWallMs, zoneId)
@@ -212,7 +224,27 @@ object NotificationContent {
         // 首页的同一判定在 ui/home/ScheduleHomeFormat.dayBilling，两处读的是同一条数据规则：
         // scheduleDays 中存在 dayKey 等于当日且 voided 为真的记录。
         val voided = isVoidedOn(ledger, day)
-        val amount = if (voided) 0.0 else billing.amount
+        // 当日已有结算记录时（保存过排期或薪资），金额 = 已结算部分锁定 + 结算边界之后的实时部分，
+        // 与首页主金额、统计页今日行同一口径，见设计文档 4.5。
+        val settledUntilWallMs = if (voided) null else ScheduleMaterializer.settledUntilWallMs(ledger.scheduleDays, day)
+        val amount = if (voided) {
+            0.0
+        } else if (settledUntilWallMs == null) {
+            billing.amount
+        } else {
+            val atBoundary = ScheduleCalculator.dayBilling(
+                nowWallMs = settledUntilWallMs,
+                schedule = schedule,
+                hourlyRate = rates.hourlyRate,
+                zoneId = zoneId,
+                includePreviousDayTail = includeTail,
+            )
+            ScheduleCalculator.lockSettledPart(
+                billing,
+                atBoundary,
+                ScheduleMaterializer.settledAmount(ledger.scheduleDays, day),
+            ).amount
+        }
         val elapsedSeconds = if (voided) 0L else billing.elapsedWindowSeconds
         val position = ScheduleCalculator.position(nowWallMs, schedule, zoneId)
         // 下一段与段号来自当日生效的那一套窗口；当前段直接取 position.hit.window，不另查表。

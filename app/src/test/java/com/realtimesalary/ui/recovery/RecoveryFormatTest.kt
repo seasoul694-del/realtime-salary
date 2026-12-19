@@ -35,6 +35,7 @@ class RecoveryFormatTest {
         recordedElapsedMs: Long = 5_400_000L,
         observedAtWallMs: Long = observedWall,
         suggestedEndWallMs: Long? = heartbeatWall,
+        paused: Boolean = false,
     ): RecoveryInfo = RecoveryInfo(
         sessionId = "session-1",
         dayKey = "2026-12-08",
@@ -43,6 +44,7 @@ class RecoveryFormatTest {
         lastHeartbeatWallMs = lastHeartbeatWallMs,
         suggestedEndWallMs = suggestedEndWallMs,
         observedAtWallMs = observedAtWallMs,
+        paused = paused,
     )
 
     @Test
@@ -107,6 +109,22 @@ class RecoveryFormatTest {
     }
 
     @Test
+    fun `心跳异常时改为现在的说明只保留已记录的工时`() {
+        // 引擎在心跳异常时只改结束时间、不补时长，说明文字要与之一致（2026-12-19 修复）。
+        val info = recovery(
+            lastHeartbeatWallMs = observedWall - RecoveryPlanner.WINDOW_MS - 1L,
+            suggestedEndWallMs = null,
+        )
+        val decision = RecoveryPlanner.decide(info)
+
+        assertEquals(HeartbeatStatus.EXPIRED, decision.status)
+        assertEquals(
+            "按当前时间结束，只保留已记录的工时，最后心跳之后的时间不计入",
+            RecoveryFormat.optionDescription(decision, RecoveryOption.SETTLE_AT_NOW, zone),
+        )
+    }
+
+    @Test
     fun `选项文案与说明符合 6_2`() {
         val info = recovery()
         val decision = RecoveryPlanner.decide(info)
@@ -125,6 +143,29 @@ class RecoveryFormatTest {
         assertTrue(
             RecoveryFormat.optionDescription(decision, RecoveryOption.DISCARD, zone)
                 .contains("不计入统计"),
+        )
+    }
+
+    @Test
+    fun `暂停态被关闭时的正文与选项文案`() {
+        // 2026-12-20：暂停态恢复给「继续计时」「结束本次」「丢弃本次」，正文说明暂停期间不计入。
+        val info = recovery(paused = true)
+        val decision = RecoveryPlanner.decide(info)
+
+        val message = RecoveryFormat.recoveryMessage(info, decision, zone)
+        assertTrue(message.contains("暂停状态下被关闭"))
+        assertTrue(message.contains("已记录 01:30:00 的工时"))
+        assertTrue(message.contains("暂停期间不计入"))
+        assertEquals("继续计时", RecoveryFormat.optionLabel(RecoveryOption.RESUME))
+        assertEquals("结束本次", RecoveryFormat.optionLabel(RecoveryOption.END_PAUSED))
+        assertEquals("丢弃本次", RecoveryFormat.optionLabel(RecoveryOption.DISCARD))
+        assertEquals(
+            "从现在开始新的分段，暂停期间不计入工时",
+            RecoveryFormat.optionDescription(decision, RecoveryOption.RESUME, zone),
+        )
+        assertEquals(
+            "结束时间取暂停时刻，保留已记录的工时",
+            RecoveryFormat.optionDescription(decision, RecoveryOption.END_PAUSED, zone),
         )
     }
 

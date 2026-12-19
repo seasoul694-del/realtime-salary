@@ -59,6 +59,13 @@ object RecoveryFormat {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
         val recorded = duration(recovery.recordedElapsedMs)
+        // 2026-12-20：暂停态被关闭时暂停前的工作已完整落盘，不按心跳状态分四种说法。
+        if (recovery.paused) {
+            return buildString {
+                append("上次计时在暂停状态下被关闭，暂停前已记录 $recorded 的工时，暂停期间不计入。\n")
+                append("继续计时会从现在开始新的分段；结束本次则保留已记录的工时。")
+            }
+        }
         return when (decision.status) {
             HeartbeatStatus.VALID -> buildString {
                 append("上次计时没有正常结束，已按最后一次心跳保存 $recorded 的工时。\n")
@@ -83,10 +90,12 @@ object RecoveryFormat {
         }
     }
 
-    /** 6.2 的选项文案。 */
+    /** 6.2 的选项文案；2026-12-20 新增暂停态的「继续计时」与「结束本次」。 */
     fun optionLabel(option: RecoveryOption): String = when (option) {
         RecoveryOption.SETTLE_AT_SUGGESTED -> "按建议时间结算"
         RecoveryOption.SETTLE_AT_NOW -> "改为现在"
+        RecoveryOption.RESUME -> "继续计时"
+        RecoveryOption.END_PAUSED -> "结束本次"
         RecoveryOption.DISCARD -> "丢弃本次"
     }
 
@@ -101,7 +110,17 @@ object RecoveryFormat {
             if (end == null) "结束时间取最后心跳时间" else "结束时间 ${clock(end, zoneId)}"
         }
 
-        RecoveryOption.SETTLE_AT_NOW -> "按当前时间结束，最后心跳到当前时间计入本次"
+        // 2026-12-19 修复：心跳异常时引擎只改结束时间、不补时长（SessionEngine.finishRecovery 的
+        // extendToEnd），说明文字要与实际行为一致，此前统一写成「最后心跳到当前时间计入本次」。
+        RecoveryOption.SETTLE_AT_NOW ->
+            if (decision.suggestedEndWallMs == null) {
+                "按当前时间结束，只保留已记录的工时，最后心跳之后的时间不计入"
+            } else {
+                "按当前时间结束，最后心跳到当前时间计入本次"
+            }
+
+        RecoveryOption.RESUME -> "从现在开始新的分段，暂停期间不计入工时"
+        RecoveryOption.END_PAUSED -> "结束时间取暂停时刻，保留已记录的工时"
         RecoveryOption.DISCARD -> "删除这次会话，不计入统计"
     }
 

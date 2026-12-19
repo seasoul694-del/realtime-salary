@@ -143,8 +143,12 @@ class ScheduleVoidVerifyTest {
     fun `作废后补结算跳过该日`() {
         val voided = ScheduleMaterializer.voidDay(verifyLedger(schedule = schedule), day(2026, 12, 11))
         val (settled, days) = ScheduleMaterializer.planBackfill(voided, day(2026, 12, 12), settings(), VZONE)
-        assertTrue(days.isEmpty())
-        assertEquals(0, settled.scheduleDays.single().wires.size)
+        // 2026-12-20 起补结算从启用日 12-10 逐日检查缺失日：只补缺失的 10 日，作废的 11 日跳过不重建。
+        assertEquals(listOf(day(2026, 12, 10)), days)
+        assertEquals(2, settled.scheduleDays.size)
+        val voidedRecord = settled.scheduleDays.first { it.dayKey == "2026-12-11" }
+        assertTrue(voidedRecord.voided)
+        assertEquals(0, voidedRecord.wires.size)
     }
 
     @Test

@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.realtimesalary.data.SalarySettings
+import com.realtimesalary.data.WorkSchedule
 import com.realtimesalary.domain.OperationResult
 import com.realtimesalary.domain.RateCalculator
 import com.realtimesalary.domain.SessionEngine
@@ -42,13 +43,13 @@ import com.realtimesalary.ui.components.ConfirmDialog
 import com.realtimesalary.ui.components.EndActionButton
 import com.realtimesalary.ui.components.Hairline
 import com.realtimesalary.ui.components.MetricColumn
-import com.realtimesalary.ui.components.ModeChip
 import com.realtimesalary.ui.components.MultiplierChip
 import com.realtimesalary.ui.components.MultiplierTag
 import com.realtimesalary.ui.components.PrimaryActionButton
 import com.realtimesalary.ui.components.SectionCard
 import com.realtimesalary.ui.theme.AppColors
 import com.realtimesalary.ui.theme.AppType
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,7 +69,12 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val structure by app.structure.collectAsState()
     val settings by app.settings.collectAsState()
-    val rates = remember(settings) { validatedRates(settings) }
+    // 2026-12-19：每日工时跟随排期，按当日生效的工时折算，见 RateCalculator.effectiveDailyHours。
+    val ledger by app.ledger.collectAsState()
+    val schedule = ledger?.schedule ?: WorkSchedule()
+    val rates = remember(settings, schedule, structure.dayKey) {
+        validatedRates(settings, schedule, structure.today)
+    }
     var primaryIsToday by rememberSaveable { mutableStateOf(false) }
     var showStopConfirm by remember { mutableStateOf(false) }
     var localHint by remember { mutableStateOf<String?>(null) }
@@ -80,7 +86,7 @@ fun HomeScreen(
             .padding(horizontal = 20.dp),
     ) {
         Spacer(modifier = Modifier.height(6.dp))
-        TopInfoRow(structure = structure, settings = settings, onOpenSetup = onOpenSetup)
+        TopInfoRow(structure = structure)
         Spacer(modifier = Modifier.height(14.dp))
         MainAmountBlock(
             app = app,
@@ -148,25 +154,20 @@ fun HomeScreen(
     }
 }
 
-/** 4.2 第 1 项：左侧日期与星期，右侧当前薪资模式胶囊，胶囊点击进入薪资设置页。 */
+/**
+ * 4.2 第 1 项：左侧日期与星期。
+ *
+ * 2026-12-19 主人裁决：右侧的薪资模式胶囊去掉，薪资设置入口移到设置页「排期设置」上方，
+ * 见 `docs/项目计划书.md` 第 16 节 2026-12-19 第 1 条。薪资未通过校验时的引导仍由
+ * [ActionRow] 的「设置薪资」按钮负责。
+ */
 @Composable
-private fun TopInfoRow(
-    structure: HomeStructure,
-    settings: SalarySettings,
-    onOpenSetup: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = HomeFormat.dateLabel(structure.today),
-            style = AppType.Caption,
-            color = AppColors.TextSecondary,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        ModeChip(text = HomeFormat.modeLabel(settings.mode), onClick = onOpenSetup)
-    }
+private fun TopInfoRow(structure: HomeStructure) {
+    Text(
+        text = HomeFormat.dateLabel(structure.today),
+        style = AppType.Caption,
+        color = AppColors.TextSecondary,
+    )
 }
 
 /**
@@ -181,7 +182,7 @@ private fun MainAmountBlock(
     onTogglePriority: () -> Unit,
 ) {
     val state by app.engineState.collectAsState()
-    val (_, rates) = collectRates(app)
+    val (_, _, rates) = collectRates(app)
     val decimals = rates?.decimals ?: state.decimals
     val amountText = HomeFormat.mainAmount(
         timerState = state.timerState,
@@ -226,30 +227,42 @@ private fun MainAmountBlock(
     }
 }
 
-/** 4.2 第 3 项：左侧今日累计金额，右侧标准时薪，字号小于主金额。 */
+/**
+ * 4.2 第 3 项：左侧今日累计金额，右侧标准时薪，字号小于主金额。
+ *
+ * 2026-12-19 主人裁决：实时页用于补全临时工作。「今日累计」仍只算实时会话；排期启用且今天已有
+ * 排期记录时，下面另起一行显示排期今日已记的金额，两个数在统计页相加。
+ */
 @Composable
 private fun CumulativeRow(app: AppState) {
     val state by app.engineState.collectAsState()
-    val (_, rates) = collectRates(app)
+    val (_, _, rates) = collectRates(app)
     val decimals = rates?.decimals ?: 2
     val hourly = rates?.hourlyRate ?: 0.0
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = "今日累计 ", style = AppType.Caption, color = AppColors.TextSecondary)
-        Text(
-            text = HomeFormat.money(state.sample.todayAmount, decimals),
-            style = AppType.CaptionTnum,
-            color = AppColors.TextPrimary,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Text(text = "标准时薪 ", style = AppType.Caption, color = AppColors.TextSecondary)
-        Text(
-            text = HomeFormat.money(hourly, decimals),
-            style = AppType.CaptionTnum,
-            color = AppColors.TextSecondary,
-        )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "今日累计 ", style = AppType.Caption, color = AppColors.TextSecondary)
+            Text(
+                text = HomeFormat.money(state.sample.todayAmount, decimals),
+                style = AppType.CaptionTnum,
+                color = AppColors.TextPrimary,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(text = "标准时薪 ", style = AppType.Caption, color = AppColors.TextSecondary)
+            Text(
+                text = HomeFormat.money(hourly, decimals),
+                style = AppType.CaptionTnum,
+                color = AppColors.TextSecondary,
+            )
+        }
+        if (state.sample.scheduleTodayElapsedMs > 0L || state.sample.scheduleTodayAmount > 0.0) {
+            Text(
+                text = "排期今日已记 ${HomeFormat.money(state.sample.scheduleTodayAmount, decimals)}",
+                style = AppType.Caption,
+                color = AppColors.TextSecondary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 
@@ -273,9 +286,10 @@ private fun TimerText(app: AppState) {
 @Composable
 private fun ProgressBlock(app: AppState) {
     val state by app.engineState.collectAsState()
-    val (settings, _) = collectRates(app)
-    val hours = settings.dailyHours
-    val fraction = HomeFormat.progressFraction(state.sample.todayElapsedMs, hours)
+    val (_, hours) = collectRates(app)
+    // 2026-12-19 主人裁决：排期启用时，今日进度按「排期已计加手动已计」合计。
+    val todayElapsedMs = state.sample.todayElapsedMs + state.sample.scheduleTodayElapsedMs
+    val fraction = HomeFormat.progressFraction(todayElapsedMs, hours)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -300,14 +314,14 @@ private fun ProgressBlock(app: AppState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "今日进度 ${HomeFormat.hoursMinutes(state.sample.todayElapsedMs)} / " +
+            text = "今日进度 ${HomeFormat.hoursMinutes(todayElapsedMs)} / " +
                 HomeFormat.targetHours(hours),
             style = AppType.Caption,
             color = AppColors.TextSecondary,
         )
         Spacer(modifier = Modifier.weight(1f))
         Text(
-            text = HomeFormat.percentText(state.sample.todayElapsedMs, hours),
+            text = HomeFormat.percentText(todayElapsedMs, hours),
             style = AppType.CaptionTnum,
             color = AppColors.PurpleLight,
         )
@@ -341,21 +355,24 @@ private fun MultiplierBlock(app: AppState) {
 @Composable
 private fun OverviewCard(app: AppState) {
     val state by app.engineState.collectAsState()
-    val (settings, rates) = collectRates(app)
+    val (_, hours, rates) = collectRates(app)
     val decimals = rates?.decimals ?: 2
     val hourly = rates?.hourlyRate ?: 0.0
-    val targetAmount = hourly * settings.dailyHours
-    val remaining = HomeFormat.remainingAmount(targetAmount, state.sample.todayAmount)
+    val targetAmount = hourly * hours
+    // 2026-12-19 主人裁决：排期启用时，已工作、还差与已完成都按「排期加手动」合计。
+    val todayElapsedMs = state.sample.todayElapsedMs + state.sample.scheduleTodayElapsedMs
+    val todayAmount = state.sample.todayAmount + state.sample.scheduleTodayAmount
+    val remaining = HomeFormat.remainingAmount(targetAmount, todayAmount)
     SectionCard {
         Row(modifier = Modifier.fillMaxWidth()) {
             MetricColumn(
                 label = "已工作",
-                value = HomeFormat.hoursMinutes(state.sample.todayElapsedMs),
+                value = HomeFormat.hoursMinutes(todayElapsedMs),
                 modifier = Modifier.weight(1f),
             )
             MetricColumn(
                 label = "今日目标",
-                value = HomeFormat.targetHours(settings.dailyHours),
+                value = HomeFormat.targetHours(hours),
                 modifier = Modifier.weight(1f),
             )
             MetricColumn(
@@ -375,7 +392,7 @@ private fun OverviewCard(app: AppState) {
             )
             Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = "已完成 ${HomeFormat.percentText(state.sample.todayElapsedMs, settings.dailyHours)}",
+                text = "已完成 ${HomeFormat.percentText(todayElapsedMs, hours)}",
                 style = AppType.CaptionTnum,
                 color = AppColors.PurpleLight,
             )
@@ -468,7 +485,7 @@ private fun ActionRow(
 private fun TodayRecordsBlock(app: AppState) {
     val structure by app.structure.collectAsState()
     val ledger by app.ledger.collectAsState()
-    val (_, rates) = collectRates(app)
+    val (_, _, rates) = collectRates(app)
     val decimals = rates?.decimals ?: 2
     val records = remember(ledger, structure.dayKey, decimals) {
         HomeFormat.todayRecords(
@@ -538,19 +555,23 @@ private fun HintArea(
 ) {
     val structure by app.structure.collectAsState()
     var visibleText by remember { mutableStateOf<String?>(null) }
+    // 引擎的提示一到就取走并显示。取走后 structure.notice 立刻变空，本效果会被重启，
+    // 所以「2 秒后消失」不放在这里，放在下面只跟 visibleText 走的效果里。
+    // 2026-12-19 修复：此前计时中一次心跳或暂停会把 notice 清空并取消计时，提示就一直挂在屏幕上。
     LaunchedEffect(structure.notice) {
         val notice = structure.notice ?: return@LaunchedEffect
         visibleText = notice
-        delay(2_000L)
-        visibleText = null
         app.consumeNotice()
     }
     LaunchedEffect(localHint) {
         val hint = localHint ?: return@LaunchedEffect
         visibleText = hint
+        onLocalHintConsumed()
+    }
+    LaunchedEffect(visibleText) {
+        if (visibleText == null) return@LaunchedEffect
         delay(2_000L)
         visibleText = null
-        onLocalHintConsumed()
     }
     Box(
         modifier = Modifier
@@ -573,13 +594,41 @@ private fun HintArea(
     }
 }
 
-/** 读取当前设置并折算，设置变化时才重新计算。 */
+/**
+ * 首页用到的设置与折算值：账本设置、当日生效的每日工时、折算结果。解构顺序同此。
+ *
+ * 2026-12-19 主人裁决「实时页的每日工时跟随排期」：[hours] 取 [RateCalculator.effectiveDailyHours]，
+ * 折算走 [RateCalculator.validateForDate]，因此今日目标、目标金额、进度条与标准时薪都随排期的工作时段变化。
+ */
+private data class HomeRates(
+    val settings: SalarySettings,
+    val hours: Double,
+    val rates: RateCalculator.DerivedRates?,
+)
+
+/**
+ * 读取当前设置、排期与当日工时并折算，三者任一变化时才重新计算。
+ *
+ * 采样日取引擎结构状态里的今天，只读当前值、不新增订阅；跨过零点后日期变化，自然触发重算。
+ */
 @Composable
-private fun collectRates(app: AppState): Pair<SalarySettings, RateCalculator.DerivedRates?> {
+private fun collectRates(app: AppState): HomeRates {
     val settings by app.settings.collectAsState()
-    val rates = remember(settings) { validatedRates(settings) }
-    return settings to rates
+    val ledger by app.ledger.collectAsState()
+    val schedule = ledger?.schedule ?: WorkSchedule()
+    val today = app.structure.value.today
+    return remember(settings, schedule, today) {
+        HomeRates(
+            settings = settings,
+            hours = RateCalculator.effectiveDailyHours(settings, schedule, today),
+            rates = validatedRates(settings, schedule, today),
+        )
+    }
 }
 
-private fun validatedRates(settings: SalarySettings): RateCalculator.DerivedRates? =
-    (RateCalculator.validate(settings) as? RateCalculator.SettingsValidation.Accepted)?.rates
+private fun validatedRates(
+    settings: SalarySettings,
+    schedule: WorkSchedule,
+    today: LocalDate,
+): RateCalculator.DerivedRates? =
+    (RateCalculator.validateForDate(settings, schedule, today) as? RateCalculator.SettingsValidation.Accepted)?.rates

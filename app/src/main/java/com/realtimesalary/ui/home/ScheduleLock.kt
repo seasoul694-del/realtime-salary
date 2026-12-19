@@ -66,12 +66,15 @@ object ScheduleLock {
      * @param position 当前时刻的排期状态，由 [ScheduleCalculator.position] 算出。
      * @param realtimeSessionActive 实时页是否存在进行中的会话，即引擎状态为 RUNNING 或 PAUSED。
      * @param schedule 当前排期配置，用于判断排期是否真的在计数。
+     * @param todayVoided 今天是否已被清除（日记录带 `voided` 标记）。2026-12-19 主人裁决：当天已清除时排期
+     *   不再计数，即使此刻落在工作段内也允许切到实时页，用户可以改用实时页手动计费。
      */
     fun decide(
         target: HomeMode,
         position: ScheduleCalculator.Position,
         realtimeSessionActive: Boolean,
         schedule: WorkSchedule,
+        todayVoided: Boolean = false,
     ): Decision = when (target) {
         // 实时页切往排期页：看实时会话，不看窗口。排期计划书 6.2 表第 1 行。
         HomeMode.SCHEDULE -> if (realtimeSessionActive) {
@@ -86,7 +89,7 @@ object ScheduleLock {
             // 按新的一天那套（2026-12-19 裁决）：凌晨尾巴取当日那套，是否计数也按当日判断。
             // 两套相同时 hit.startDate 为昨日（v0.2.0 单套口径），此时按 startDate 计数与旧行为一致。
             val hitDate = hit?.startDate ?: LocalDate.now()
-            if (scheduleCounting(schedule, hitDate) &&
+            if (!todayVoided && scheduleCounting(schedule, hitDate) &&
                 position.isInsideWindow &&
                 hit != null
             ) {

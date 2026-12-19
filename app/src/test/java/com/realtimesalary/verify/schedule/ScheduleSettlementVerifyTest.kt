@@ -55,8 +55,9 @@ class ScheduleSettlementVerifyTest {
             zoneId = VZONE,
         )
 
-        assertEquals(listOf(day(2026, 12, 11)), days)
-        assertEquals(2, settled.scheduleDays.size)
+        // 2026-12-20 起补结算从启用日 12-08 逐日检查缺失日：12-08 与 12-09 没有记录也补齐，12-10 已有记录跳过，12-11 补齐。
+        assertEquals(listOf(day(2026, 12, 8), day(2026, 12, 9), day(2026, 12, 11)), days)
+        assertEquals(4, settled.scheduleDays.size)
         // 已有日原样保留，不被重算。
         assertEquals(existing, settled.scheduleDays.first { it.dayKey == "2026-12-10" })
         // 新结算日按整日 24:00 与配置算出：3 小时 1.0 与 5 小时 1.5。
